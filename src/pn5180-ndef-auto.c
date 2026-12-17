@@ -672,28 +672,55 @@ static const uint8_t classic_key_default[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xF
 typedef enum
 {
     CLASSIC_AUTH_OK,
-    CLASSIC_AUTH_REFUSED, // the card answered and turned the key down
+    CLASSIC_AUTH_REFUSED, // the key did not open the sector; the card is selected again
     CLASSIC_AUTH_LOST     // the card did not answer or could not be selected
 } classic_auth_t;
 
-// Authenticates the sector of blockno with key A.
+static bool classic_authenticate(pn5180_proto_t *proto, pn5180_uid_t *uid, int blockno, const uint8_t *key)
+{
+    return proto->authenticate(proto, key, PN5180_MIFARE_CLASSIC_KEYA, uid, blockno);
+}
+
+// Authenticates the sector of blockno with key A. After a failure the card is out of the active
+// state and is selected again; a card that cannot be selected is lost.
+//
+// A MIFARE Classic card that cannot verify the reader's answer stays silent, so a wrong key gives
+// authentication status 2, "timeout waiting for card response", as a card that left the field does;
+// status 1, "permission denied" (PN5180 datasheet, table 26), is rare. Neither NxpNfcRdLib phalTop
+// nor AOSP rw_mfc tells the two apart: they try one key per sector. Here a key that fails is
+// followed by the default key, which makes sense only for a card that is still there: the new
+// select tells. A card that missed the request for a moment answers the select too, so a silent
+// card is asked the same key once more, as AOSP rw_mfc repeats a failed command. Status 1 is taken
+// for a refused key without a repeat.
 static classic_auth_t classic_try_key(pn5180_proto_t *proto, pn5180_uid_t *uid, int blockno, const uint8_t *key)
 {
-    if (proto->authenticate(proto, key, PN5180_MIFARE_CLASSIC_KEYA, uid, blockno)) {
+    if (classic_authenticate(proto, uid, blockno, key)) {
         return CLASSIC_AUTH_OK;
     }
-    // A refused key is authentication status 1, "permission denied" (PN5180 datasheet, table 26;
-    // NxpNfcRdLib takes it for PH_ERR_AUTH_ERROR). Status 2, "timeout waiting for card response
-    // (card not present)", an SPI error or no status at all says nothing about the key: the card
-    // left the field or was not in the active state. libnfc and mfoc draw the same line on PN53x
-    // readers. Status 1 does not prove a wrong key either: a weak RF link that loses the card's
-    // answer looks the same. The key is still not tried again, as NxpNfcRdLib phalTop never
-    // repeats a failed authentication; the application reads the card again in its next cycle.
     const pn5180_t *pn5180 = proto->pn5180;
-    if (pn5180 != NULL && pn5180->iso14443_last_auth_status == PN5180_MIFARE_AUTH_REFUSED) {
+    int16_t         status = pn5180 != NULL ? pn5180->iso14443_last_auth_status : PN5180_MIFARE_AUTH_NONE;
+    if (status < 0) {
+        // Nothing was sent, or the PN5180 could not be driven.
+        return CLASSIC_AUTH_LOST;
+    }
+    if (!ndef_reselect(proto, uid)) {
+        PN5180_LOGD(TAG, "Classic: card lost at block %d", blockno);
+        return CLASSIC_AUTH_LOST;
+    }
+    if (status == PN5180_MIFARE_AUTH_REFUSED) {
         return CLASSIC_AUTH_REFUSED;
     }
-    return CLASSIC_AUTH_LOST;
+    if (classic_authenticate(proto, uid, blockno, key)) {
+        return CLASSIC_AUTH_OK;
+    }
+    if (pn5180 != NULL && pn5180->iso14443_last_auth_status < 0) {
+        return CLASSIC_AUTH_LOST;
+    }
+    if (!ndef_reselect(proto, uid)) {
+        PN5180_LOGD(TAG, "Classic: card lost at block %d", blockno);
+        return CLASSIC_AUTH_LOST;
+    }
+    return CLASSIC_AUTH_REFUSED;
 }
 
 // Tries primary_key and, when the card refuses it, secondary_key (if any). Stops at a lost card:
@@ -708,11 +735,6 @@ static classic_auth_t classic_auth(pn5180_proto_t *proto, pn5180_uid_t *uid, int
     classic_auth_t result = classic_try_key(proto, uid, blockno, primary_key);
     if (result != CLASSIC_AUTH_REFUSED || secondary_key == NULL) {
         return result;
-    }
-    // A refused authentication leaves the card out of the active state.
-    if (!ndef_reselect(proto, uid)) {
-        PN5180_LOGD(TAG, "Classic: reselect failed at block %d", blockno);
-        return CLASSIC_AUTH_LOST;
     }
     result = classic_try_key(proto, uid, blockno, secondary_key);
     if (by_secondary != NULL) {

@@ -1,5 +1,50 @@
 # Changelog
 
+## v 0.8.5 - 2026-12-17
+
+A wrong MIFARE Classic key, a card that leaves the field and a card that refuses a command are no longer logged as
+warnings or errors, and the NDEF reader tells a wrong key from a lost card by selecting the card again
+([issue 3](https://github.com/jef-sure/esp32-component-pn5180/issues/3)).
+
+A MIFARE Classic card that cannot verify the reader's answer stays silent, so a wrong key gives authentication status 2,
+`PN5180_MIFARE_AUTH_NO_ANSWER`, as a card that left the field does; status 1, `PN5180_MIFARE_AUTH_REFUSED`, is rare.
+Since 0.8.1 the driver took status 2 for a lost card.
+
+Fixes:
+
+- **NDEF on MIFARE Classic: a wrong key is no lost card.** After a failed authentication the card is selected again. A
+  card that answers is asked the same key once more, in case it missed the request for a moment, then the next key; a
+  card that does not answer is lost. Before, the first wrong key ended the read with `PN5180_NDEF_ERR_READ_FAILED`: a
+  card in its transport configuration (MAD key wrong) gave a read error instead of `PN5180_NDEF_ERR_NO_NDEF`, an NDEF
+  sector that only the default key opens was not read, and a read protected sector gave a read error instead of
+  `PN5180_NDEF_ERR_ACCESS_DENIED`.
+- **`examples/app_logic` and the key search in the documentation** select the card again after every failed
+  authentication, whatever the status; only a card that does not answer ends the search. Before, they stopped at the
+  first wrong key.
+
+Changes:
+
+- **Authentication without an answer is no warning.** `pn5180_mifare_authenticate()` logs status 2 at debug level, as
+  status 1 already was.
+- **`select_by_uid()`: a card that is gone is no error in the log.** No answer to WUPA, SELECT or RATS, and a damaged
+  answer, are debug lines, as in the poll since 0.8.4. A PN5180 that cannot be driven is still an error, and so is an
+  answer that breaks the protocol in an intact frame. The reason is kept in `pn5180_t.iso14443_last_poll_failure`,
+  which now also tells why the last `select_by_uid()` failed; a select that succeeds sets it to
+  `PN5180_14443_POLL_FAIL_NONE`. `select_by_uid()` returns `false` when the RF setup before WUPA fails.
+- **Other places where a card leaves the field:** an ISO14443-4 exchange that gets no usable answer after its retries,
+  a damaged ISO-DEP frame, and a MIFARE write or value operation without an answer are debug lines.
+- **A card that refuses a command is no error or warning in the log.** A NAK to a write or a value operation, and an
+  ISO15693 answer with an error code (`halt()` of a tag without Reset to Ready, a locked or missing block), are debug
+  lines; the result of the call reports them, as it did for a refused READ.
+- **`examples/app_logic`** reports a card that left, a card without NDEF, unknown keys and failed block reads at info
+  level.
+- Documentation in `docs/en` and `docs/ru` and in `pn5180.h`: a wrong key usually shows up as
+  `PN5180_MIFARE_AUTH_NO_ANSWER`, and a new select tells it from a card that left; what `iso14443_last_poll_failure`
+  says after `select_by_uid()`; which events the driver logs as errors, which as warnings, which at debug level.
+- Host tests: the simulated Classic card answers a wrong key with status 2, as real cards do; a card leaving at an
+  authentication, before `select_by_uid()`, after its SELECT, in an APDU exchange and in a write logs no error or
+  warning, nor does a write the card refuses or an ISO15693 error answer; warnings are counted.
+
 ## v 0.8.4 - 2026-12-17
 
 A card that leaves the field during an ISO14443A poll is no longer logged as an error, and the poll tells why it could

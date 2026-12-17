@@ -93,9 +93,11 @@ NDEF sectors carry the application ID 03E1h.
 - The general purpose byte of the first NDEF sector (mapping version and read access) is checked when the NFC key
   opened it. A sector that only the default key opens was never NFC formatted and keeps the factory byte 69h, which
   says nothing about NDEF, so it is read without that check.
-- A card that does not answer the authentication of a directory or NDEF sector (it left the field for a moment), and a
-  READ of the directory that fails after the MAD key was accepted, are read errors: read again after a new select. A
-  card that turns down both keys of a sector answers the same way the second time and is not read again.
+- A wrong key gets no answer from the card, as a card that left the field does. After a failed authentication the
+  card is selected again: a card that does not answer is lost, and the read is a read error, repeated once after a new
+  select. A card that answers the select is asked the same key once more, in case it missed the request for a moment,
+  then the next key. A READ of the directory that fails after the MAD key was accepted is a read error as well. A card
+  that turns down both keys of a sector answers the same way the second time and is not read again.
 - An NDEF TLV longer than the sectors the directory lists is `PN5180_NDEF_ERR_PARSE_FAILED`.
 
 ### Type 4: ISO14443-4 cards and phones

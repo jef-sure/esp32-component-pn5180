@@ -466,8 +466,14 @@ static void test_mifare_authentication_status(void)
     TEST_ASSERT_EQUAL(PN5180_TS_IDLE, chip.tstate);
     TEST_ASSERT_EQUAL(reads + 1, chip.commands[0x0A]);
 
+    // No answer: a wrong key as a rule, as a card that cannot verify the reader's answer stays
+    // silent. An expected event: nothing in the log above debug level.
+    int errors       = host_log_error_count;
+    int warnings     = host_log_warning_count;
     chip.auth_status = 0x02;
     TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, pn5180_mifare_authenticate(s_dev, 4, key, 0x60, uid));
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
 
     // Nothing is sent for an invalid key type or missing key; an SPI failure has no card status.
     int auths = chip.commands[0x0C];

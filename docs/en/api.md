@@ -45,7 +45,7 @@ modify its fields. Fields a program may read:
 | ----- | ------- |
 | `firmware_version` | read from the EEPROM at init, major version in the high byte (`0x0304` is 3.4) |
 | `iso14443_last_auth_status` | the result of the last MIFARE Classic authentication, see [`pn5180_mifare_authenticate()`](#pn5180_mifare_authenticate) |
-| `iso14443_last_poll_failure` | why the last ISO14443A poll could not single out a card, a [`pn5180_14443_poll_failure_t`](#pn5180_14443_poll_failure_t) |
+| `iso14443_last_poll_failure` | why the last ISO14443A poll could not single out a card, or the last `select_by_uid()` could not select one, a [`pn5180_14443_poll_failure_t`](#pn5180_14443_poll_failure_t) |
 | `timeout_ms` | the bound of the waits for the PN5180 itself (BUSY, transceiver state, field, IRQ), 500 ms; not a card timeout |
 | `is_rf_on` | the driver's idea of the field: on or off |
 | `irq` | the IRQ pin, `GPIO_NUM_NC` without `pn5180_irq_attach()` |
@@ -102,6 +102,11 @@ Selects one card. ISO14443A: closes an ISO14443-4 session left open, sends WUPA 
 updates `sak` and `atqa`, and activates ISO14443-4 (RATS) for a card with SAK bit `20`, unless the card also emulates
 MIFARE Classic and `subtype` is not `PN5180_MIFARE_DESFIRE`. ISO15693: addressed Select; the UID must have 8 bytes.
 
+ISO14443A: after `false`, `pn5180->iso14443_last_poll_failure` tells why: `PN5180_14443_POLL_FAIL_NO_ANSWER` when no
+card answered WUPA, SELECT or RATS (as a rule it left the field), a damaged answer, or
+`PN5180_14443_POLL_FAIL_TRANSPORT` when the PN5180 could not be driven. Only the last is logged as an error; a card
+that left is a debug line, as in the poll.
+
 #### detect_card_type_and_capacity
 
 ```c
@@ -122,9 +127,10 @@ bool authenticate(pn5180_proto_t *proto, const uint8_t *key, uint8_t key_type, c
 ISO14443A only (`NULL` for ISO15693). MIFARE Classic / Plus: Crypto1 authentication of the sector of `blockno` (0 to
 255) with the 6-byte `key`, `key_type` `PN5180_MIFARE_CLASSIC_KEYA` or `PN5180_MIFARE_CLASSIC_KEYB`; a 7- or 10-byte UID
 authenticates with its last 4 bytes. Ultralight, NTAG and ISO14443-4 cards: `true`, nothing sent. After `false` the
-card is out of the selected state; `pn5180->iso14443_last_auth_status` tells a refused key
-(`PN5180_MIFARE_AUTH_REFUSED`) from a card that did not answer (`PN5180_MIFARE_AUTH_NO_ANSWER`) and from nothing sent
-(`PN5180_MIFARE_AUTH_NONE`).
+card is out of the selected state; `pn5180->iso14443_last_auth_status` keeps what the PN5180 reported:
+`PN5180_MIFARE_AUTH_NO_ANSWER` for a card that did not answer, which is what a wrong key gives as a rule,
+`PN5180_MIFARE_AUTH_REFUSED` for a failed authentication, `PN5180_MIFARE_AUTH_NONE` for nothing sent. Whether the card
+is still there, a new `select_by_uid()` tells (see [Authentication](iso14443a.md#authentication)).
 
 #### block_read
 
@@ -212,8 +218,8 @@ A packed enum: one byte.
 
 ### pn5180_14443_poll_failure_t
 
-Why an ISO14443A poll could not single out a card that had answered REQA; the poll keeps it in
-`pn5180->iso14443_last_poll_failure`. The poll halts the cards and stops there. With no card found before, it returns
+Why an ISO14443A poll could not single out a card that had answered REQA, or why `select_by_uid()` could not select
+its card; both keep it in `pn5180->iso14443_last_poll_failure`. The poll halts the cards and stops there. With no card found before, it returns
 `PN5180_POLL_PROTOCOL_ERROR`, or `PN5180_POLL_TRANSPORT_ERROR` for `PN5180_14443_POLL_FAIL_TRANSPORT`. After
 `PN5180_POLL_FOUND` the field can be set too: a card after the ones found could not be singled out. Only
 `PN5180_14443_POLL_FAIL_TRANSPORT` is logged as an error; the others are debug lines.
@@ -221,12 +227,12 @@ Why an ISO14443A poll could not single out a card that had answered REQA; the po
 | Value | Meaning |
 | ----- | ------- |
 | `PN5180_14443_POLL_FAIL_NONE` | no failure: every card that answered was singled out |
-| `PN5180_14443_POLL_FAIL_NO_ANSWER` | the card fell silent in the anticollision or SELECT; as a rule it left the field |
+| `PN5180_14443_POLL_FAIL_NO_ANSWER` | the card fell silent in the anticollision, WUPA, SELECT or RATS; as a rule it left the field |
 | `PN5180_14443_POLL_FAIL_INCOMPLETE_UID` | an anticollision answer ended before the UID part and its check byte |
 | `PN5180_14443_POLL_FAIL_BAD_BCC` | the check byte (BCC) of a UID part does not match it |
 | `PN5180_14443_POLL_FAIL_BAD_ANSWER` | another damaged answer: an error without data, a wrong length, a SAK with a CRC error, no cascade tag |
 | `PN5180_14443_POLL_FAIL_COLLISIONS` | 32 collisions in one cascade level without a complete UID part |
-| `PN5180_14443_POLL_FAIL_TRANSPORT` | the PN5180 could not be driven during the anticollision or SELECT |
+| `PN5180_14443_POLL_FAIL_TRANSPORT` | the PN5180 could not be driven during the anticollision, WUPA, SELECT or RATS |
 
 ### pn5180_rf_result_t
 
@@ -437,8 +443,8 @@ which is also kept in `pn5180->iso14443_last_auth_status`:
 | Value | Meaning |
 | ----- | ------- |
 | `PN5180_MIFARE_AUTH_OK` (0) | the key was accepted |
-| `PN5180_MIFARE_AUTH_REFUSED` (1) | the card turned the key down; also when the PN5180 reports success but Crypto1 is off |
-| `PN5180_MIFARE_AUTH_NO_ANSWER` (2) | the card did not answer |
+| `PN5180_MIFARE_AUTH_REFUSED` (1) | the PN5180 reports a failed authentication; also when it reports success but Crypto1 is off |
+| `PN5180_MIFARE_AUTH_NO_ANSWER` (2) | the card did not answer: a wrong key as a rule, or no card |
 | another positive value | another status byte of the PN5180 |
 | `PN5180_MIFARE_AUTH_NONE` (-1) | nothing sent: a `NULL` argument or a key type other than 60h and 61h |
 | -3 | the SPI transfer failed |

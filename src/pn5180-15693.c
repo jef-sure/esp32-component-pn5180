@@ -21,7 +21,9 @@ static bool pn5180_iso15693_check_response(const char *operation, const uint8_t 
         return false;
     }
     if ((buffer[0] & 0x01) != 0) {
-        ESP_LOGW(TAG, "%s: ISO15693 error flags=0x%02X code=0x%02X", operation, buffer[0], (num_bytes > 1) ? buffer[1] : 0x00);
+        // The tag answered with an error code: an optional command it does not support, a locked or
+        // missing block. An ordinary answer, which the caller gets as the result.
+        PN5180_LOGD(TAG, "%s: ISO15693 error flags=0x%02X code=0x%02X", operation, buffer[0], (num_bytes > 1) ? buffer[1] : 0x00);
         return false;
     }
     return true;

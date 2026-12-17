@@ -50,9 +50,9 @@ tags `PN5180` and `pn5180-14443` to see more.
   example a read beyond the last page), MIFARE Classic after a refused authentication. Select the card again.
 - **A card shows a different UID starting with `08` on every scan** — a random UID, typically a phone. See [Targets
   with a random UID](polling.md#targets-with-a-random-uid).
-- **MIFARE Classic authentication fails** — check `pn5180->iso14443_last_auth_status`: `PN5180_MIFARE_AUTH_REFUSED`
-  is a wrong key or key type, `PN5180_MIFARE_AUTH_NO_ANSWER` a card that is gone or was not selected. After either,
-  select the card again before the next key.
+- **MIFARE Classic authentication fails** — a wrong key or key type usually gives `PN5180_MIFARE_AUTH_NO_ANSWER` in
+  `pn5180->iso14443_last_auth_status`, as a card that is gone or was not selected does; `PN5180_MIFARE_AUTH_REFUSED`
+  is rare. Select the card again before the next key: if it answers, the key was wrong; if not, the card is gone.
 - **An NTAG reads as an Ultralight with 16 pages** — the card did not answer GET_VERSION: an NTAG203 or an original
   Ultralight, or a card that moved. The NDEF functions take the size from the capability container anyway.
 - **ISO15693 `halt()` returns `false`** — the tag does not implement Reset to Ready, which is an optional command. The

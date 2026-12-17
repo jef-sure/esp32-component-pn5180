@@ -10,6 +10,7 @@
 #include <string.h>
 
 int host_log_error_count;
+int host_log_warning_count;
 
 chip_sim_t chip;
 

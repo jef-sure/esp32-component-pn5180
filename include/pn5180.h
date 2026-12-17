@@ -16,8 +16,8 @@ extern "C" {
 // Authentication status of MIFARE_AUTHENTICATE (PN5180 datasheet, table 26), as
 // pn5180_mifare_authenticate() returns it and pn5180_t.iso14443_last_auth_status keeps it
 #define PN5180_MIFARE_AUTH_OK        0x00 // key accepted
-#define PN5180_MIFARE_AUTH_REFUSED   0x01 // authentication failed (permission denied): the card turned the key down
-#define PN5180_MIFARE_AUTH_NO_ANSWER 0x02 // timeout waiting for the card response (card not present)
+#define PN5180_MIFARE_AUTH_REFUSED   0x01 // authentication failed (permission denied in the datasheet)
+#define PN5180_MIFARE_AUTH_NO_ANSWER 0x02 // timeout waiting for the card response: a wrong key, or no card
 #define PN5180_MIFARE_AUTH_NONE      (-1) // no status from the PN5180: nothing was sent, or an invalid argument
 
 // PN5180 IRQ_STATUS
@@ -161,21 +161,24 @@ typedef struct _pn5180_t
     bool    iso14443_layer4_active;
     /**
      * Result of the last MIFARE Classic authentication, as pn5180_mifare_authenticate() returned
-     * it: PN5180_MIFARE_AUTH_OK, PN5180_MIFARE_AUTH_REFUSED (the card turned the key down),
-     * PN5180_MIFARE_AUTH_NO_ANSWER (the card did not answer: it left the field or was not in the
-     * active state), another status byte, or a negative value when the PN5180 gave no status
-     * (PN5180_MIFARE_AUTH_NONE: no authentication was sent, for example for a card type without
-     * MIFARE authentication; below that an SPI error). It tells a refused key from a lost card
-     * after the authenticate callback of the ISO14443A protocol returned false.
+     * it: PN5180_MIFARE_AUTH_OK, PN5180_MIFARE_AUTH_REFUSED (the PN5180 reports a failed
+     * authentication), PN5180_MIFARE_AUTH_NO_ANSWER (the card did not answer), another status
+     * byte, or a negative value when the PN5180 gave no status (PN5180_MIFARE_AUTH_NONE: no
+     * authentication was sent, for example for a card type without MIFARE authentication; below
+     * that an SPI error). A card that cannot verify the reader's answer stays silent, so a wrong
+     * key gives PN5180_MIFARE_AUTH_NO_ANSWER as a rule, just as a card that left the field or was
+     * not in the active state does: select_by_uid() tells the two apart.
      */
     int16_t iso14443_last_auth_status;
     /**
      * Why the last ISO14443A poll (pn5180_14443_get_all_uids_ex() or the get_all_uids callback)
-     * could not single out a card that had answered REQA: a pn5180_14443_poll_failure_t, declared
-     * below. PN5180_14443_POLL_FAIL_NONE when the poll ended without such a failure. It tells a
-     * card that left the field (PN5180_14443_POLL_FAIL_NO_ANSWER) from a damaged answer after a
-     * poll that returned PN5180_POLL_PROTOCOL_ERROR. After PN5180_POLL_FOUND it can be set too:
-     * a card after the ones found could not be singled out.
+     * could not single out a card that had answered REQA, or why the last select_by_uid() could
+     * not select its card: a pn5180_14443_poll_failure_t, declared below.
+     * PN5180_14443_POLL_FAIL_NONE when the poll or the select ended without such a failure. It
+     * tells a card that left the field (PN5180_14443_POLL_FAIL_NO_ANSWER) from a damaged answer
+     * after a poll that returned PN5180_POLL_PROTOCOL_ERROR or a select that returned false.
+     * After PN5180_POLL_FOUND it can be set too: a card after the ones found could not be
+     * singled out.
      */
     uint8_t iso14443_last_poll_failure;
 } pn5180_t;
@@ -218,21 +221,24 @@ typedef enum
 } pn5180_poll_status_t;
 
 /**
- * @brief Why an ISO14443A poll could not single out a card, see pn5180_t.iso14443_last_poll_failure
+ * @brief Why an ISO14443A poll could not single out a card, or select_by_uid() could not select
+ *        it, see pn5180_t.iso14443_last_poll_failure
  *
- * A card that answered REQA and then failed the anticollision or SELECT. The poll halts the cards
- * and stops there; with no card found before, it returns PN5180_POLL_PROTOCOL_ERROR
- * (PN5180_POLL_TRANSPORT_ERROR for PN5180_14443_POLL_FAIL_TRANSPORT).
+ * In a poll: a card that answered REQA and then failed the anticollision or SELECT. The poll halts
+ * the cards and stops there; with no card found before, it returns PN5180_POLL_PROTOCOL_ERROR
+ * (PN5180_POLL_TRANSPORT_ERROR for PN5180_14443_POLL_FAIL_TRANSPORT). In select_by_uid(): no card
+ * answered WUPA, SELECT or RATS (PN5180_14443_POLL_FAIL_NO_ANSWER), an answer was damaged, or the
+ * PN5180 could not be driven.
  */
 typedef enum
 {
     PN5180_14443_POLL_FAIL_NONE = 0,       /**< No failure: every card that answered was singled out */
-    PN5180_14443_POLL_FAIL_NO_ANSWER,      /**< The card fell silent in the anticollision or SELECT: as a rule it left the field */
+    PN5180_14443_POLL_FAIL_NO_ANSWER,      /**< The card fell silent in the anticollision, WUPA, SELECT or RATS: as a rule it left the field */
     PN5180_14443_POLL_FAIL_INCOMPLETE_UID, /**< An anticollision answer ended before the UID part and its check byte */
     PN5180_14443_POLL_FAIL_BAD_BCC,        /**< The check byte (BCC) of a UID part does not match it */
     PN5180_14443_POLL_FAIL_BAD_ANSWER,     /**< Another damaged answer: an error without data, a wrong length, a SAK with a CRC error, no cascade tag */
     PN5180_14443_POLL_FAIL_COLLISIONS,     /**< 32 collisions in one cascade level without a complete UID part */
-    PN5180_14443_POLL_FAIL_TRANSPORT       /**< The PN5180 could not be driven during the anticollision or SELECT */
+    PN5180_14443_POLL_FAIL_TRANSPORT       /**< The PN5180 could not be driven during the anticollision, WUPA, SELECT or RATS */
 } pn5180_14443_poll_failure_t;
 
 /**
@@ -302,10 +308,11 @@ typedef bool pn5180_func_select_by_uid_t(        //
  * @return true if authentication successful, false on failure
  * @note For Ultralight/DESFire, returns true without performing Crypto1 auth
  * @note ISO14443A: after a failure the card is out of the active state and must be selected
- *       again before the next key. pn5180_t.iso14443_last_auth_status says why it failed:
- *       PN5180_MIFARE_AUTH_REFUSED for a key the card turned down, PN5180_MIFARE_AUTH_NO_ANSWER
- *       for a card that did not answer, PN5180_MIFARE_AUTH_NONE when nothing was sent (block
- *       number or UID length the protocol does not know).
+ *       again before the next key. pn5180_t.iso14443_last_auth_status says what the PN5180
+ *       reported: PN5180_MIFARE_AUTH_NO_ANSWER for a card that did not answer, which is what a
+ *       wrong key gives as a rule, PN5180_MIFARE_AUTH_REFUSED for a failed authentication,
+ *       PN5180_MIFARE_AUTH_NONE when nothing was sent (block number or UID length the protocol
+ *       does not know). Whether the card is still there, select_by_uid() tells.
  */
 typedef bool pn5180_func_authenticate_t(         //
     struct _pn5180_proto_t *pn5180_proto, //
@@ -683,7 +690,8 @@ bool pn5180_lpcd_wait(pn5180_t *pn5180, int timeout_ms, uint32_t *irq_status);
  * @param uid 4-byte card UID
  * @return The authentication status (PN5180 datasheet, table 26): PN5180_MIFARE_AUTH_OK,
  *         PN5180_MIFARE_AUTH_REFUSED (also when the PN5180 reports success but Crypto1 is off),
- *         PN5180_MIFARE_AUTH_NO_ANSWER, or another status byte the PN5180 sent. A negative value
+ *         PN5180_MIFARE_AUTH_NO_ANSWER (a wrong key as a rule, or no card), or another status
+ *         byte the PN5180 sent. A negative value
  *         when it gave none: PN5180_MIFARE_AUTH_NONE for a NULL argument or a key type other than
  *         0x60 and 0x61, -3 when the SPI transfer failed, -4 when the result could not be checked.
  *         The value is kept in pn5180->iso14443_last_auth_status.

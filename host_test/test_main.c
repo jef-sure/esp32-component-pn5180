@@ -1020,6 +1020,9 @@ static void test_classic_mad_crc_is_checked(void)
     TEST_ASSERT_NULL(parsed);
 }
 
+// The MAD key gets no answer from a card in its transport configuration, as any wrong key: the card
+// is still there, so the default key is tried. 0.8.1 to 0.8.4 took the silence for a lost card and
+// reported a read error.
 static void test_classic_without_mad_has_no_ndef(void)
 {
     sim_a_init_classic_1k(&s_card_a); // transport configuration: default keys, no MAD
@@ -1105,8 +1108,9 @@ static void test_classic_sector_with_factory_trailer_is_read(void)
     assert_uri_message(parsed, "https://example.com/factory");
     pn5180_ndef_free_parsed_message(parsed);
     s_proto_a->halt(s_proto_a);
-    // One READ fewer, of the trailer; the refused NFC key costs a new select: HLTA, WUPA, SELECT.
-    TEST_ASSERT_EQUAL(nfc_key_frames - 1 + 3, default_key_frames);
+    // One READ fewer, of the trailer. The NFC key gets no answer, as a wrong key does: a new select
+    // (HLTA, WUPA, SELECT), the key once more, another select.
+    TEST_ASSERT_EQUAL(nfc_key_frames - 1 + 3 + 3, default_key_frames);
 
     // Behind the NFC key GPB 69h is still read protection.
     sim_a_classic_store_ndef(&s_card_a, ndef, ndef_len);
@@ -1117,18 +1121,20 @@ static void test_classic_sector_with_factory_trailer_is_read(void)
     TEST_ASSERT_NULL(parsed);
 }
 
-static void test_classic_refused_key_is_told_from_a_lost_card(void)
+static void test_classic_wrong_key_is_told_from_a_lost_card(void)
 {
     static const uint8_t private_key[6] = {0x11, 0x22, 0x33, 0x44, 0x55, 0x66};
     sim_a_init_classic_1k(&s_card_a);
     uint8_t ndef[64];
     size_t  ndef_len = make_uri_message("https://example.com/keys", ndef, sizeof(ndef));
     sim_a_classic_store_ndef(&s_card_a, ndef, ndef_len);
-    pn5180_uid_t                  uid    = activate_card_a();
-    pn5180_ndef_message_parsed_t *parsed = NULL;
+    pn5180_uid_t                  uid      = activate_card_a();
+    pn5180_ndef_message_parsed_t *parsed   = NULL;
+    int                           errors   = host_log_error_count;
+    int                           warnings = host_log_warning_count;
 
-    // The card misses the MAD authentication once: a lost card, not one without NDEF. The default
-    // key is not tried on it, and the read is repeated after a new select.
+    // The card misses the MAD authentication once and answers the new select: the same key is asked
+    // again, not the default key.
     s_card_a.auth_count           = 0;
     s_card_a.auth_no_answer_count = 1;
     TEST_ASSERT_EQUAL(PN5180_NDEF_OK, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
@@ -1138,17 +1144,7 @@ static void test_classic_refused_key_is_told_from_a_lost_card(void)
     TEST_ASSERT_EQUAL(3, s_card_a.auth_count); // MAD (no answer), MAD, NDEF sector
     s_proto_a->halt(s_proto_a);
 
-    // It misses both: a read error. 0.8.0 reported "no NDEF" after the first.
-    TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
-    s_card_a.auth_count           = 0;
-    s_card_a.auth_no_answer_count = 2;
-    TEST_ASSERT_EQUAL(PN5180_NDEF_ERR_READ_FAILED, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
-    TEST_ASSERT_NULL(parsed);
-    TEST_ASSERT_EQUAL(2, s_card_a.auth_count);
-    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, s_pn5180->iso14443_last_auth_status);
-    s_proto_a->halt(s_proto_a);
-
-    // The card misses the authentication of the NDEF sector once: read again, the message arrives.
+    // The same at the NDEF sector.
     TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
     s_card_a.auth_count           = 0;
     s_card_a.auth_no_answer_skip  = 1;
@@ -1157,26 +1153,73 @@ static void test_classic_refused_key_is_told_from_a_lost_card(void)
     assert_uri_message(parsed, "https://example.com/keys");
     pn5180_ndef_free_parsed_message(parsed);
     parsed = NULL;
-    TEST_ASSERT_EQUAL(4, s_card_a.auth_count); // MAD, sector (no answer), MAD, sector
+    TEST_ASSERT_EQUAL(3, s_card_a.auth_count); // MAD, sector (no answer), sector
     s_proto_a->halt(s_proto_a);
 
-    // An NDEF sector that refuses both public keys is read protected: no second attempt. 0.8.0
-    // read the card twice and reported a read error.
+    // An NDEF sector that neither public key opens is read protected: each key gets no answer
+    // twice, the card answers every select. No second read. 0.8.1 to 0.8.4 took the first silence
+    // for a lost card and reported a read error.
     memcpy(s_card_a.sector_key_a[1], private_key, sizeof(private_key));
     TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
     s_card_a.auth_count = 0;
     TEST_ASSERT_EQUAL(PN5180_NDEF_ERR_ACCESS_DENIED, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
     TEST_ASSERT_NULL(parsed);
-    TEST_ASSERT_EQUAL(3, s_card_a.auth_count); // MAD, NFC key, default key
-    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_REFUSED, s_pn5180->iso14443_last_auth_status);
+    TEST_ASSERT_EQUAL(5, s_card_a.auth_count); // MAD, NFC key twice, default key twice
+    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, s_pn5180->iso14443_last_auth_status);
     s_proto_a->halt(s_proto_a);
 
-    // A MAD sector that refuses both keys: no public directory, no NDEF, no second attempt.
+    // A card that reports a refused key with status 1 is not asked again.
+    s_card_a.wrong_key_status_1 = true;
+    TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    s_card_a.auth_count = 0;
+    TEST_ASSERT_EQUAL(PN5180_NDEF_ERR_ACCESS_DENIED, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
+    TEST_ASSERT_EQUAL(3, s_card_a.auth_count); // MAD, NFC key, default key
+    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_REFUSED, s_pn5180->iso14443_last_auth_status);
+    s_card_a.wrong_key_status_1 = false;
+    s_proto_a->halt(s_proto_a);
+
+    // A MAD sector that neither key opens: no public directory, no NDEF, no second read.
     memcpy(s_card_a.sector_key_a[0], private_key, sizeof(private_key));
     TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
     s_card_a.auth_count = 0;
     TEST_ASSERT_EQUAL(PN5180_NDEF_ERR_NO_NDEF, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
-    TEST_ASSERT_EQUAL(2, s_card_a.auth_count);
+    TEST_ASSERT_EQUAL(4, s_card_a.auth_count); // MAD key twice, default key twice
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+}
+
+// A card that leaves the field at an authentication answers no select either: a read error, and
+// no error or warning in the log.
+static void test_classic_card_leaving_at_an_authentication_is_a_read_error(void)
+{
+    sim_a_init_classic_1k(&s_card_a);
+    uint8_t ndef[64];
+    size_t  ndef_len = make_uri_message("https://example.com/gone", ndef, sizeof(ndef));
+    sim_a_classic_store_ndef(&s_card_a, ndef, ndef_len);
+    pn5180_uid_t                  uid      = activate_card_a();
+    pn5180_ndef_message_parsed_t *parsed   = NULL;
+    int                           errors   = host_log_error_count;
+    int                           warnings = host_log_warning_count;
+
+    // At the MAD sector, then at the NDEF sector.
+    for (int skip = 0; skip < 2; skip++) {
+        sim_a_init_classic_1k(&s_card_a);
+        sim_a_classic_store_ndef(&s_card_a, ndef, ndef_len);
+        uid = activate_card_a();
+        errors                         = host_log_error_count;
+        warnings                       = host_log_warning_count;
+        s_card_a.auth_count            = 0;
+        s_card_a.auth_no_answer_skip   = skip;
+        s_card_a.auth_no_answer_count  = 1;
+        s_card_a.auth_no_answer_leaves = true;
+        TEST_ASSERT_EQUAL(PN5180_NDEF_ERR_READ_FAILED, pn5180_ndef_read_card_auto(s_proto_a, &uid, &parsed));
+        TEST_ASSERT_NULL(parsed);
+        TEST_ASSERT_EQUAL(skip + 1, s_card_a.auth_count); // no other key is tried on a lost card
+        TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, s_pn5180->iso14443_last_auth_status);
+        TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NO_ANSWER, s_pn5180->iso14443_last_poll_failure);
+        TEST_ASSERT_EQUAL(errors, host_log_error_count);
+        TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+    }
 }
 
 static void test_authenticate_refuses_what_the_protocol_does_not_know(void)
@@ -1206,15 +1249,29 @@ static void test_authenticate_status_tells_why_it_failed(void)
     sim_a_init_classic_1k(&s_card_a);
     pn5180_uid_t uid = activate_card_a();
 
-    // The card turns the key down and leaves the active state ...
+    int errors   = host_log_error_count;
+    int warnings = host_log_warning_count;
+
+    // A wrong key: the card cannot verify the reader's answer and stays silent, and it leaves the
+    // active state ...
     TEST_ASSERT_FALSE(s_proto_a->authenticate(s_proto_a, wrong_key, PN5180_MIFARE_CLASSIC_KEYA, &uid, 4));
-    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_REFUSED, s_pn5180->iso14443_last_auth_status);
+    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, s_pn5180->iso14443_last_auth_status);
     // ... so the next key gets no answer until the card is selected again.
     TEST_ASSERT_FALSE(s_proto_a->authenticate(s_proto_a, key, PN5180_MIFARE_CLASSIC_KEYA, &uid, 4));
     TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_NO_ANSWER, s_pn5180->iso14443_last_auth_status);
     TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
     TEST_ASSERT_TRUE(s_proto_a->authenticate(s_proto_a, key, PN5180_MIFARE_CLASSIC_KEYA, &uid, 4));
     TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_OK, s_pn5180->iso14443_last_auth_status);
+    // Expected events: nothing in the log above debug level.
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+
+    // A PN5180 that reports the failure with status 1.
+    s_card_a.wrong_key_status_1 = true;
+    s_proto_a->halt(s_proto_a);
+    TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    TEST_ASSERT_FALSE(s_proto_a->authenticate(s_proto_a, wrong_key, PN5180_MIFARE_CLASSIC_KEYA, &uid, 4));
+    TEST_ASSERT_EQUAL(PN5180_MIFARE_AUTH_REFUSED, s_pn5180->iso14443_last_auth_status);
 
     // A card type without MIFARE authentication sends nothing.
     sim_a_init_ntag213(&s_card_a);
@@ -1978,14 +2035,21 @@ static void test_iso15693_block_write_and_read(void)
     TEST_ASSERT_EQUAL(0, s_proto_v->block_write(s_proto_v, 7, data, sizeof(data)));
     TEST_ASSERT_TRUE(s_proto_v->block_read(s_proto_v, 7, readback, sizeof(readback)));
     TEST_ASSERT_EQUAL_MEMORY(data, readback, 4);
-    TEST_ASSERT_FALSE(s_proto_v->block_read(s_proto_v, 200, readback, sizeof(readback))); // error flag
     // A caller that assumes larger blocks than the tag has gets no half-filled buffer
     uint8_t wide[8];
     TEST_ASSERT_FALSE(s_proto_v->block_read(s_proto_v, 7, wide, sizeof(wide)));
 
+    int errors   = host_log_error_count;
+    int warnings = host_log_warning_count;
+    TEST_ASSERT_FALSE(s_proto_v->block_read(s_proto_v, 200, readback, sizeof(readback))); // error flag
+
     // A tag without Reset to Ready answers halt with an error.
     s_card_v.supports_reset_to_ready = false;
     TEST_ASSERT_FALSE(s_proto_v->halt(s_proto_v));
+    // The error answers of the tag are ordinary answers, which the caller gets as the result: no
+    // error or warning in the log.
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
 }
 
 #define SIM_V_FIELD_MAX_TAGS 64
@@ -2338,6 +2402,87 @@ static void test_failed_anticollision_leaves_the_card_ready_for_the_next_poll(vo
     free(uids);
 }
 
+// A card that left the field between the poll and select_by_uid() is a normal event too: the select
+// returns false and keeps the reason, without an error or a warning in the log.
+static void test_select_of_a_card_that_left_is_no_logged_error(void)
+{
+    sim_a_init_ntag213(&s_card_a);
+    pn5180_uid_t uid = activate_card_a();
+    s_proto_a->halt(s_proto_a);
+
+    int errors   = host_log_error_count;
+    int warnings = host_log_warning_count;
+    s_card_a.gone = true;
+    TEST_ASSERT_FALSE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NO_ANSWER, s_pn5180->iso14443_last_poll_failure);
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+
+    // Back in the field: the select succeeds and clears the reason.
+    s_card_a.gone = false;
+    TEST_ASSERT_TRUE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NONE, s_pn5180->iso14443_last_poll_failure);
+
+    // A PN5180 that cannot be driven is logged and kept as a transport failure.
+    s_proto_a->halt(s_proto_a);
+    s_card_a.gone                    = true;
+    s_card_a.reader_fails_after_atqa = true;
+    TEST_ASSERT_FALSE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_TRANSPORT, s_pn5180->iso14443_last_poll_failure);
+    TEST_ASSERT_TRUE(host_log_error_count > errors);
+}
+
+// An ISO14443-4 card that leaves after its SELECT does not answer RATS; one that leaves in its
+// session does not answer the APDU; a Classic card that leaves does not acknowledge a write. All of
+// them are reported by the result, none is logged as an error or a warning.
+static void test_card_leaving_after_its_select_is_no_logged_error(void)
+{
+    sim_a_init_iso_dep(&s_card_a, 0x20, 8);
+    pn5180_uid_t uid = activate_card_a();
+    s_proto_a->halt(s_proto_a);
+
+    int errors   = host_log_error_count;
+    int warnings = host_log_warning_count;
+    s_card_a.leaves_after_select = true;
+    TEST_ASSERT_FALSE(s_proto_a->select_by_uid(s_proto_a, &uid));
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NO_ANSWER, s_pn5180->iso14443_last_poll_failure);
+
+    sim_a_init_iso_dep(&s_card_a, 0x20, 8);
+    uid           = activate_card_a();
+    s_card_a.gone = true;
+    static const uint8_t select_cc[] = {0x00, 0xA4, 0x00, 0x0C, 0x02, 0xE1, 0x03};
+    uint8_t              rx[32];
+    size_t               rx_len = sizeof(rx);
+    TEST_ASSERT_FALSE(pn5180_14443_4_transceive(s_pn5180, select_cc, sizeof(select_cc), rx, &rx_len));
+
+    sim_a_init_classic_1k(&s_card_a);
+    uid = activate_card_a();
+    static const uint8_t key[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    TEST_ASSERT_TRUE(s_proto_a->authenticate(s_proto_a, key, PN5180_MIFARE_CLASSIC_KEYA, &uid, 4));
+    s_card_a.gone = true;
+    uint8_t block[16] = {0};
+    TEST_ASSERT_NOT_EQUAL(0, s_proto_a->block_write(s_proto_a, 4, block, sizeof(block)));
+
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+}
+
+// A card that refuses a write with a NAK (here a page of the UID, which is read only) answers in an
+// ordinary way: the caller gets the result, the log gets no error or warning.
+static void test_write_refused_by_the_card_is_no_logged_error(void)
+{
+    sim_a_init_ntag213(&s_card_a);
+    pn5180_uid_t uid = activate_card_a();
+    (void)uid;
+
+    int           errors   = host_log_error_count;
+    int           warnings = host_log_warning_count;
+    const uint8_t page[4]  = {1, 2, 3, 4};
+    TEST_ASSERT_NOT_EQUAL(0, s_proto_a->block_write(s_proto_a, 1, page, sizeof(page)));
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+    TEST_ASSERT_EQUAL(warnings, host_log_warning_count);
+}
+
 // A card that answers REQA and leaves the field is a normal event of a polling loop: the poll
 // reports it by its status and the reason, without an error in the log.
 static void test_card_leaving_during_the_poll_is_no_logged_error(void)
@@ -2581,7 +2726,8 @@ int main(void)
     RUN_TEST(test_classic_without_mad_has_no_ndef);
     RUN_TEST(test_classic_directory_read_error_is_retried);
     RUN_TEST(test_classic_sector_with_factory_trailer_is_read);
-    RUN_TEST(test_classic_refused_key_is_told_from_a_lost_card);
+    RUN_TEST(test_classic_wrong_key_is_told_from_a_lost_card);
+    RUN_TEST(test_classic_card_leaving_at_an_authentication_is_a_read_error);
     RUN_TEST(test_authenticate_status_tells_why_it_failed);
     RUN_TEST(test_authenticate_refuses_what_the_protocol_does_not_know);
     RUN_TEST(test_record_builders_refuse_missing_data);
@@ -2622,6 +2768,9 @@ int main(void)
     RUN_TEST(test_poll_halts_a_card_again_after_a_lost_hlta);
     RUN_TEST(test_failed_anticollision_leaves_the_card_ready_for_the_next_poll);
     RUN_TEST(test_card_leaving_during_the_poll_is_no_logged_error);
+    RUN_TEST(test_select_of_a_card_that_left_is_no_logged_error);
+    RUN_TEST(test_card_leaving_after_its_select_is_no_logged_error);
+    RUN_TEST(test_write_refused_by_the_card_is_no_logged_error);
     RUN_TEST(test_reader_failing_during_the_anticollision_is_a_transport_error);
     RUN_TEST(test_detection_keeps_the_iso_dep_side_of_a_classic_emulation_card);
     RUN_TEST(test_reserved_fwi_is_read_as_the_default);

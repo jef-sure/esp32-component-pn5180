@@ -937,7 +937,9 @@ static int16_t pn5180_mifare_authenticate_status(pn5180_t *pn5180, uint8_t block
     if ((rcv_buffer[0] & 0x01) != 0) {
         PN5180_LOGD(TAG, "Authentication rejected by PN5180 (response: 0x%02X)", rcv_buffer[0]);
     } else if ((rcv_buffer[0] & 0x02) != 0) {
-        PN5180_LOGW(TAG, "Authentication timed out (response: 0x%02X)", rcv_buffer[0]);
+        // The card did not answer. A MIFARE Classic card that cannot verify the reader's answer
+        // stays silent, so this is what a wrong key looks like, as well as a card that left.
+        PN5180_LOGD(TAG, "Authentication got no answer (response: 0x%02X)", rcv_buffer[0]);
     } else if (rcv_buffer[0] != 0x00) {
         PN5180_LOGW(TAG, "Authentication returned unexpected response 0x%02X", rcv_buffer[0]);
     } else {

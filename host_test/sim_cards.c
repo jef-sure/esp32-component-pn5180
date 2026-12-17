@@ -178,7 +178,7 @@ int16_t sim_a_auth(void *ctx, uint8_t blockno, const uint8_t *key, uint8_t key_t
     sim_a_card_t *card = ctx;
     (void)uid;
     card->auth_count++;
-    if (card->kind != SIM_A_CLASSIC || card->state != SIM_A_ACTIVE) {
+    if (card->gone || card->kind != SIM_A_CLASSIC || card->state != SIM_A_ACTIVE) {
         return 0x02; // no answer
     }
     if (card->auth_no_answer_count > 0 && card->auth_no_answer_skip > 0) {
@@ -187,6 +187,7 @@ int16_t sim_a_auth(void *ctx, uint8_t blockno, const uint8_t *key, uint8_t key_t
         // The card misses the request and falls back to IDLE, as after any frame it cannot take.
         card->auth_no_answer_count--;
         sim_a_leave_selected_state(card, false);
+        card->gone = card->auth_no_answer_leaves;
         return 0x02;
     }
     int sector = sim_a_classic_sector(blockno);
@@ -195,9 +196,10 @@ int16_t sim_a_auth(void *ctx, uint8_t blockno, const uint8_t *key, uint8_t key_t
         card->pending_cmd = 0;
         return 0;
     }
-    // Wrong key: the card stops answering until it is selected again.
+    // Wrong key: the card cannot verify the reader's answer, stays silent and is out of the active
+    // state until it is selected again.
     sim_a_leave_selected_state(card, false);
-    return 0x01;
+    return card->wrong_key_status_1 ? 0x01 : 0x02;
 }
 
 static pn5180_rf_result_t sim_a_classic(sim_a_card_t *card, const uint8_t *tx, size_t tx_len, uint8_t *rx, size_t rx_size, size_t *rx_len)
@@ -560,6 +562,7 @@ pn5180_rf_result_t sim_a_card(void *ctx, const uint8_t *tx, size_t tx_len, uint8
             if (card->cascade_done == sim_a_cascade_levels(card)) {
                 card->state = SIM_A_ACTIVE;
                 sak         = card->sak;
+                card->gone  = card->leaves_after_select;
             }
             return answer(rx, rx_size, rx_len, &sak, 1);
         }

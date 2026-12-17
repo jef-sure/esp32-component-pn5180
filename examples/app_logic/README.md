@@ -42,8 +42,9 @@ builds it against the repository itself.
    record; Text records with their language and encoding.
 4. **Blocks.** Without NDEF the card is selected again and `read_card_blocks()` reads every block. On MIFARE Classic and
    MIFARE Plus cards each sector is authenticated first: `authenticate_sector()` tries each key of the list as key A and
-   as key B, one authentication per key; after a refused key the card is selected again, and a card that did not answer
-   ends the search (`iso14443_last_auth_status`). A failed read is repeated once after a new select.
+   as key B, one authentication per key. After a failed one the card is selected again: a wrong key gets no answer from
+   the card, as a card that left does, and only the select tells them apart. A card that does not answer the select
+   ends the search. A failed read is repeated once after a new select.
 5. **Halt.** Each card is halted before the next one, so that an ISO14443-4 card does not stay in its session.
 
 ISO14443-4 cards are not dumped: their memory is files behind APDUs, see
@@ -52,7 +53,7 @@ ISO14443-4 cards are not dumped: their memory is files behind APDUs, see
 ## The key list
 
 `mifare_keys` holds the factory key, the MAD and NFC keys and a few keys that are often found on cards. Add your own
-keys there. Each key costs two authentications per sector (key A and key B), and each refused one a new select, so a
+keys there. Each key costs two authentications per sector (key A and key B), and each wrong one a new select, so a
 long list makes a dump of a 4K card slow.
 
 ## Where to look next

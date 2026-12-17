@@ -78,11 +78,12 @@ static rx_result_t pn5180_iso14443_4_exchange_frame(pn5180_t *pn5180, const char
     case PN5180_RF_FATAL:
         return RX_RESULT_FATAL;
     default:
-        ESP_LOGW(TAG, "%s: protocol error (result=%d)", operation, (int)result);
+        // A damaged frame, as a card leaving the field leaves behind: the caller repeats or gives up.
+        PN5180_LOGD(TAG, "%s: damaged frame (result=%d)", operation, (int)result);
         return RX_RESULT_PROTOCOL_ERROR;
     }
     if (rx_len == 0) {
-        ESP_LOGE(TAG, "%s returned an empty frame", operation);
+        PN5180_LOGD(TAG, "%s returned an empty frame", operation);
         return RX_RESULT_PROTOCOL_ERROR;
     }
 
@@ -366,9 +367,9 @@ static bool pn5180_14443_send_reqa(pn5180_t *pn5180, uint8_t *atqa, bool *fatal)
     return pn5180_14443_send_short_frame(pn5180, 0x26, "REQA", atqa, fatal);
 }
 
-static bool pn5180_14443_send_wupa(pn5180_t *pn5180, uint8_t *atqa)
+static bool pn5180_14443_send_wupa(pn5180_t *pn5180, uint8_t *atqa, bool *fatal)
 {
-    return pn5180_14443_send_short_frame(pn5180, 0x52, "WUPA", atqa, NULL);
+    return pn5180_14443_send_short_frame(pn5180, 0x52, "WUPA", atqa, fatal);
 }
 
 static bool prepare_14443A_activation(pn5180_t *pn5180)
@@ -878,7 +879,7 @@ static bool pn5180_14443_detect_ultralight_variant(pn5180_t *pn5180, pn5180_uid_
     return true;
 }
 
-static bool pn5180_14443_send_rats(pn5180_t *pn5180)
+static pn5180_14443_poll_failure_t pn5180_14443_send_rats(pn5180_t *pn5180)
 {
     // FSDI=8 (the reader accepts frames of up to 256 bytes), CID=0
     uint8_t rats_cmd[2] = {0xE0, 0x80};
@@ -889,17 +890,23 @@ static bool pn5180_14443_send_rats(pn5180_t *pn5180)
     uint8_t            ats[256];
     size_t             rx_len = 0;
     pn5180_rf_result_t result = pn5180_rf_transceive(pn5180, rats_cmd, 2, 0, ats, sizeof(ats), &rx_len, PN5180_TIMEOUT_14443A_RATS_US, NULL);
-    if (result != PN5180_RF_OK) {
-        ESP_LOGE(TAG, "RATS failed (result=%d)", (int)result);
-        return false;
+    if (result == PN5180_RF_TIMEOUT) {
+        // A card that left the field after its SELECT: no fault, the caller is told by the result.
+        PN5180_LOGD(TAG, "RATS: no answer");
+        return PN5180_14443_POLL_FAIL_NO_ANSWER;
     }
-    if (rx_len == 0) {
-        return false;
+    if (result == PN5180_RF_FATAL) {
+        ESP_LOGE(TAG, "RATS failed: PN5180 not driven");
+        return PN5180_14443_POLL_FAIL_TRANSPORT;
+    }
+    if (result != PN5180_RF_OK || rx_len == 0) {
+        PN5180_LOGD(TAG, "RATS: damaged answer (result=%d)", (int)result);
+        return PN5180_14443_POLL_FAIL_BAD_ANSWER;
     }
     PN5180_LOGD(TAG, "Received ATS (%u bytes)", (unsigned)rx_len);
     uint8_t sfgi = 0;
     if (!pn5180_iso14443_4_apply_ats(pn5180, ats, (uint16_t)rx_len, &sfgi)) {
-        return false;
+        return PN5180_14443_POLL_FAIL_BAD_ANSWER;
     }
     if (sfgi > 0) {
         // Start-up frame guard time: the card needs (256 * 16 / fc) * 2^SFGI, about 302 us * 2^SFGI,
@@ -907,22 +914,21 @@ static bool pn5180_14443_send_rats(pn5180_t *pn5180)
         pn5180_sleep_us(pn5180, (uint32_t)302 << sfgi);
     }
     pn5180->iso14443_block_number = 0;
-    return true;
+    return PN5180_14443_POLL_FAIL_NONE;
 }
 
 // Activates ISO14443-4 on the selected card. ISO 14443-4 allows one RATS per activation:
 // a card that received the first one ignores any repetition, so retries only add delay.
-static bool pn5180_14443_4_activate(pn5180_t *pn5180)
+static pn5180_14443_poll_failure_t pn5180_14443_4_activate(pn5180_t *pn5180)
 {
     if (pn5180->iso14443_layer4_active) {
-        return true;
+        return PN5180_14443_POLL_FAIL_NONE;
     }
-    if (pn5180_14443_send_rats(pn5180)) {
+    pn5180_14443_poll_failure_t failure = pn5180_14443_send_rats(pn5180);
+    if (failure == PN5180_14443_POLL_FAIL_NONE) {
         pn5180->iso14443_layer4_active = true;
-        return true;
     }
-    ESP_LOGE(TAG, "RATS failed");
-    return false;
+    return failure;
 }
 
 #define ISO_DEP_PCB_I_BLOCK    0x02 // I-block; bit 0 is the block number, bit 4 the chaining flag
@@ -1032,7 +1038,9 @@ bool pn5180_14443_4_transceive(pn5180_t *pn5180, const uint8_t *apdu, size_t apd
 
         if (rx_rc == RX_RESULT_TIMEOUT || rx_rc == RX_RESULT_PROTOCOL_ERROR) {
             if (++retries > ISO_DEP_MAX_RETRIES) {
-                ESP_LOGE(TAG, "ISO-DEP exchange failed after %d retries", ISO_DEP_MAX_RETRIES);
+                // Silent or damaged frames: as a rule the card left the field, which is no fault.
+                // The caller learns it from the result; the session is closed.
+                PN5180_LOGD(TAG, "ISO-DEP exchange: no usable answer after %d retries", ISO_DEP_MAX_RETRIES);
                 break;
             }
             // ISO14443-4 rules 4 and 5: ask with R(NAK) for the last block again; while the card is
@@ -1395,14 +1403,22 @@ static bool pn5180_14443_select_by_uid( //
     uint8_t level_data[5]; // 4 data bytes + 1 BCC
     uint8_t atqa[2] = {0, 0};
 
-    prepare_14443A_activation(pn5180);
+    pn5180->iso14443_last_poll_failure = PN5180_14443_POLL_FAIL_NONE;
+    if (!prepare_14443A_activation(pn5180)) {
+        pn5180->iso14443_last_poll_failure = PN5180_14443_POLL_FAIL_TRANSPORT;
+        return false;
+    }
     // The card of the last session would also answer the commands meant for this one.
     pn5180_14443_4_close_session(pn5180);
     // Reset Layer 4 state for new selection
     pn5180_iso14443_4_reset_state(pn5180);
 
-    if (!pn5180_14443_send_wupa(pn5180, atqa)) {
-        ESP_LOGE(TAG, "No card in field for direct selection");
+    bool fatal = false;
+    if (!pn5180_14443_send_wupa(pn5180, atqa, &fatal)) {
+        // No card answered: as a rule it left the field, which is no fault. The reason is kept for
+        // the caller; a PN5180 that cannot be driven was logged as an error already.
+        pn5180->iso14443_last_poll_failure = fatal ? PN5180_14443_POLL_FAIL_TRANSPORT : PN5180_14443_POLL_FAIL_NO_ANSWER;
+        PN5180_LOGD(TAG, "No card in field for direct selection");
         pn5180_clear_all_irqs(pn5180);
         return false;
     }
@@ -1439,8 +1455,15 @@ static bool pn5180_14443_select_by_uid( //
         // 2. Perform Selection (NVB = 0x70)
         pn5180_14443_poll_failure_t failure = pn5180_14443_send_select(pn5180, current_level, level_data, &sak);
         if (failure != PN5180_14443_POLL_FAIL_NONE) {
-            ESP_LOGE(TAG, "Direct Select failed at Level %d (%s)", current_level,
-                     failure == PN5180_14443_POLL_FAIL_NO_ANSWER ? "no answer" : failure == PN5180_14443_POLL_FAIL_TRANSPORT ? "PN5180 not driven" : "damaged answer");
+            pn5180->iso14443_last_poll_failure = (uint8_t)failure;
+            // A card leaving the field falls silent or leaves a damaged frame behind, as in the poll:
+            // only a PN5180 that cannot be driven is an error.
+            if (failure == PN5180_14443_POLL_FAIL_TRANSPORT) {
+                ESP_LOGE(TAG, "Direct Select failed at Level %d (PN5180 not driven)", current_level);
+            } else {
+                PN5180_LOGD(TAG, "Direct Select failed at Level %d (%s)", current_level,
+                            failure == PN5180_14443_POLL_FAIL_NO_ANSWER ? "no answer" : "damaged answer");
+            }
             pn5180_clear_all_irqs(pn5180);
             return false;
         }
@@ -1461,7 +1484,9 @@ static bool pn5180_14443_select_by_uid( //
             bool classic_emulation = (sak & 0x08) != 0 && uid->subtype != PN5180_MIFARE_DESFIRE;
             if ((sak & 0x20) != 0 && !classic_emulation) {
                 PN5180_LOGD(TAG, "Card supports ISO 14443-4, activating Layer 4...");
-                if (!pn5180_14443_4_activate(pn5180)) {
+                pn5180_14443_poll_failure_t rats_failure = pn5180_14443_4_activate(pn5180);
+                if (rats_failure != PN5180_14443_POLL_FAIL_NONE) {
+                    pn5180->iso14443_last_poll_failure = (uint8_t)rats_failure;
                     return false;
                 }
                 pn5180->iso14443_current_card_type = PN5180_MIFARE_DESFIRE;
@@ -1474,6 +1499,9 @@ static bool pn5180_14443_select_by_uid( //
         }
         current_level++;
     }
+    pn5180->iso14443_last_poll_failure = PN5180_14443_POLL_FAIL_BAD_ANSWER;
+    ESP_LOGE(TAG, "Direct Select failed: the SAK announces a fourth cascade level");
+    pn5180_clear_all_irqs(pn5180);
     return false;
 }
 

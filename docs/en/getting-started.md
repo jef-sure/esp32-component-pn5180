@@ -20,7 +20,7 @@ From an empty ESP-IDF project to a program that prints the UID of every card in 
 From the ESP Component Registry, in the directory of your project:
 
 ```sh
-idf.py add-dependency "jef-sure/pn5180^0.8.4"
+idf.py add-dependency "jef-sure/pn5180^0.8.5"
 ```
 
 This writes the dependency into `main/idf_component.yml`; the component manager fetches the component at the next

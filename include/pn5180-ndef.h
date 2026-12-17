@@ -346,10 +346,12 @@ pn5180_ndef_result_t pn5180_ndef_parse_message(const uint8_t *raw_data, size_t r
  *
  * A failed read is retried once after selecting the card again, because several card families
  * leave the selected state after an error. On a MIFARE Classic card that includes a card that
- * did not answer the authentication of a directory or NDEF sector, and a READ of the directory
- * that fails after the MAD key was accepted; a MAD sector that turns down both the MAD key and
- * the default key is no NDEF, an NDEF sector that turns down both the NFC key and the default
- * key is read protected, and neither is read again. On a Type 4 card it includes a SELECT whose
+ * answers neither the authentication of a directory or NDEF sector nor the new select after it,
+ * and a READ of the directory that fails after the MAD key was accepted. A wrong key gets no
+ * answer either, as a rule: a card that answers the new select is asked the same key once more,
+ * then the next key. A MAD sector that turns down both the MAD key and the default key is no
+ * NDEF, an NDEF sector that turns down both the NFC key and the default key is read protected,
+ * and neither is read again. On a Type 4 card it includes a SELECT whose
  * answer carries no status word; a SELECT the card refuses with a status word is no NDEF.
  *
  * @param proto Protocol interface the card was found with

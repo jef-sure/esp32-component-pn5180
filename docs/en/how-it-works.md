@@ -22,7 +22,7 @@ pn5180_proto_t    one RF protocol on that PN5180: ISO14443A or ISO15693
   split across several source files; a program treats it as a handle. The fields a program reads are
   `iso14443_last_auth_status` (why a MIFARE Classic authentication failed, see
   [ISO14443A cards](iso14443a.md#authentication)), `iso14443_last_poll_failure` (why the last ISO14443A poll could not
-  single out a card, see [Poll status](polling.md#poll-status)) and `firmware_version`; `timeout_ms` is described under
+  single out a card, or the last `select_by_uid()` could not select one, see [Poll status](polling.md#poll-status)) and `firmware_version`; `timeout_ms` is described under
   [Timing](#timing).
 - **`pn5180_proto_t`** comes from `pn5180_14443_init()` or `pn5180_15693_init()`. Both can live on one PN5180 and are
   used one at a time: `setup_rf()` of one protocol loads its RF configuration and replaces the other's.
@@ -222,3 +222,11 @@ The driver logs with the ESP-IDF tags `PN5180` (the reader layer), `pn5180-14443
 `pn5180-ndef`. Errors and warnings are always compiled in; the debug lines of the protocol code are compiled only when
 `PN5180_DEBUG` is defined in `include/pn5180-internal.h`, and then shown at the debug log level. MIFARE keys are never
 logged.
+
+Ordinary events are debug lines, and the result of the call reports them: a card or tag that leaves the field (a
+silent card or a damaged frame in a poll, a select, an authentication, a read, a write or an APDU exchange), a wrong
+MIFARE key, and a card that refuses a command with a NAK or an ISO15693 error code (a locked block, an optional command
+it does not support). Errors are a PN5180 that cannot be driven, an answer that breaks the protocol in an intact frame,
+and wrong arguments. Warnings are a poll that may have missed cards (it stopped at its limit, a card keeps answering
+after HLTA, ISO15693 collisions it could not resolve), an RF field that does not come up (another reader's field
+nearby), and settings or resources the driver had to do without.

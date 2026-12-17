@@ -12,13 +12,18 @@
         }                                                    \
     } while (0)
 #endif
-// Errors are counted, so a test can check that an expected event is not logged as one.
+// Errors and warnings are counted, so a test can check that an expected event is not logged as one.
 extern int host_log_error_count;
+extern int host_log_warning_count;
 #define ESP_LOGE(tag, format, ...)                        \
     do {                                                  \
         host_log_error_count++;                           \
         HOST_LOG("E", tag, format, ##__VA_ARGS__);        \
     } while (0)
-#define ESP_LOGW(tag, format, ...) HOST_LOG("W", tag, format, ##__VA_ARGS__)
+#define ESP_LOGW(tag, format, ...)                         \
+    do {                                                  \
+        host_log_warning_count++;                         \
+        HOST_LOG("W", tag, format, ##__VA_ARGS__);        \
+    } while (0)
 #define ESP_LOGI(tag, format, ...) HOST_LOG("I", tag, format, ##__VA_ARGS__)
 #define ESP_LOGD(tag, format, ...) HOST_LOG("D", tag, format, ##__VA_ARGS__)

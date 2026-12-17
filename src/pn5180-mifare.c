@@ -54,7 +54,12 @@ static int pn5180_mifare_send_expect_ack(pn5180_t *pn5180, const uint8_t *frame,
             ESP_LOGE(TAG, "%s %d: ACK has incorrect length", what, blockno);
             return -2;
         }
-        ESP_LOGE(TAG, "%s %d: no ACK (result=%d)", what, blockno, (int)result);
+        if (result == PN5180_RF_TIMEOUT) {
+            // The card did not answer: as a rule it left the field, which is no fault.
+            PN5180_LOGD(TAG, "%s %d: no answer", what, blockno);
+        } else {
+            ESP_LOGE(TAG, "%s %d: no ACK (result=%d)", what, blockno, (int)result);
+        }
         return -1;
     }
     if (rx_len != 1) {
@@ -62,7 +67,9 @@ static int pn5180_mifare_send_expect_ack(pn5180_t *pn5180, const uint8_t *frame,
         return -2;
     }
     if ((ack & 0x0F) != 0x0A) {
-        ESP_LOGE(TAG, "%s %d: NACK received: 0x%02X", what, blockno, ack);
+        // The card refused the command: a locked page, access bits, a block it does not have. An
+        // ordinary answer, which the caller gets as the result.
+        PN5180_LOGD(TAG, "%s %d: NACK received: 0x%02X", what, blockno, ack);
         return -3;
     }
     return 0;
@@ -188,7 +195,12 @@ static bool pn5180_mifare_value_op(pn5180_t *pn5180, uint8_t cmd, uint8_t blockn
     if (result == PN5180_RF_TIMEOUT) {
         return true;
     }
-    ESP_LOGE(TAG, "MIFARE value operation on block %u rejected (result=%d, answer=0x%02X)", (unsigned)blockno, (int)result, nak);
+    if (result == PN5180_RF_FATAL) {
+        ESP_LOGE(TAG, "MIFARE value operation on block %u: PN5180 not driven", (unsigned)blockno);
+    } else {
+        // The card answered the operand, which it does only to reject it.
+        PN5180_LOGD(TAG, "MIFARE value operation on block %u rejected (result=%d, answer=0x%02X)", (unsigned)blockno, (int)result, nak);
+    }
     return false;
 }
 

@@ -45,6 +45,7 @@ typedef struct
     int           damage_anticollision; /**< the next N anticollision answers arrive with a wrong BCC */
     bool          leaves_after_atqa;    /**< the card answers REQA and leaves the field: nothing more comes back */
     bool          reader_fails_after_atqa; /**< after the ATQA the PN5180 can no longer be driven (SPI failure) */
+    bool          leaves_after_select;  /**< the card answers its last SELECT and leaves the field */
     bool          gone;                 /**< left the field: answers nothing */
 
     /* Type 2 */
@@ -68,6 +69,8 @@ typedef struct
     int     auth_no_answer_skip;  /**< authentications answered normally before auth_no_answer_count takes effect */
     int     auth_no_answer_count; /**< then N authentications get no answer (status 2): the card is out of the field for a moment */
     int     auth_count;           /**< authentications the card was asked for */
+    bool    auth_no_answer_leaves; /**< the card that misses an authentication has left the field */
+    bool    wrong_key_status_1;    /**< a wrong key gives status 1; a real card stays silent: status 2 */
 
     /* ISO14443-4 */
     uint8_t ats_fsci;     /**< frame size the card announces */

@@ -123,9 +123,11 @@ typedef enum
     AUTH_RESULT_NO_CARD,
 } auth_result_t;
 
-// One authentication per key. A refused key leaves the card out of the active state: it is selected
-// again before the next key is tried, not asked the same key a second time. A card that did not
-// answer has left the field, and the next key would not reach it either.
+// One authentication per key. A failed authentication leaves the card out of the active state: it
+// is selected again before the next key is tried. A wrong key and a card that left the field look
+// alike, as a card that cannot verify the reader's answer stays silent (status NO_ANSWER); the new
+// select tells them apart. A card that does not answer it has left, and the next key would not
+// reach it either.
 static auth_result_t authenticate_sector_with_key(pn5180_proto_t *proto, pn5180_uid_t *uid, int sector_block, const uint8_t *key, uint8_t key_type)
 {
     if (!proto || !proto->authenticate) return AUTH_RESULT_FAIL;
@@ -136,8 +138,8 @@ static auth_result_t authenticate_sector_with_key(pn5180_proto_t *proto, pn5180_
     if (proto->authenticate(proto, key, key_type, uid, sector_block)) {
         return AUTH_RESULT_OK;
     }
-    if (proto->pn5180->iso14443_last_auth_status != PN5180_MIFARE_AUTH_REFUSED) {
-        return AUTH_RESULT_NO_CARD;
+    if (proto->pn5180->iso14443_last_auth_status < 0) {
+        return AUTH_RESULT_NO_CARD; // nothing was sent, or the PN5180 could not be driven
     }
     if (proto->select_by_uid == NULL || !proto->select_by_uid(proto, uid)) {
         return AUTH_RESULT_NO_CARD;
@@ -212,7 +214,7 @@ static void read_card_blocks(pn5180_proto_t *proto, pn5180_uid_t *uid, int block
                 int sector_block = get_sector_first_block(uid->subtype, sector);
 
                 if (!authenticate_sector(proto, uid, sector_block)) {
-                    ESP_LOGW(TAG, "Block %3d: Authentication failed (keys unknown)", block);
+                    ESP_LOGI(TAG, "Block %3d: Authentication failed (keys unknown)", block);
                     stop_after_fail = true;
                     continue;
                 }
@@ -223,13 +225,13 @@ static void read_card_blocks(pn5180_proto_t *proto, pn5180_uid_t *uid, int block
         if (proto->block_read(proto, block, block_data, block_size)) {
             print_block_data(block, block_data, block_size);
         } else {
-            ESP_LOGW(TAG, "Block %3d: Read failed", block);
+            ESP_LOGI(TAG, "Block %3d: Read failed", block);
             // A card that refused the command (NAK) is no longer selected: select it again before the retry.
             if (proto->halt != NULL) {
                 proto->halt(proto);
             }
             if (!proto->select_by_uid(proto, uid)) {
-                ESP_LOGW(TAG, "Block %3d: Reselect failed - stopping", block);
+                ESP_LOGI(TAG, "Block %3d: Reselect failed, the card has left - stopping", block);
                 break;
             }
             if (needs_auth) {
@@ -245,7 +247,7 @@ static void read_card_blocks(pn5180_proto_t *proto, pn5180_uid_t *uid, int block
                 print_block_data(block, block_data, block_size);
             } else {
                 ++continuous_failures;
-                ESP_LOGW(TAG, "Block %3d: Read failed on retry - skipping block", block);
+                ESP_LOGI(TAG, "Block %3d: Read failed on retry - skipping block", block);
                 if (needs_auth) {
                     current_sector = -1;
                 }
@@ -265,7 +267,8 @@ static void process_card(pn5180_proto_t *proto, pn5180_uid_t *uid)
     printf("\n");
 
     if (!proto->select_by_uid(proto, uid)) {
-        ESP_LOGE(TAG, "Failed to select card");
+        // As a rule the card left the field after the poll: no fault.
+        ESP_LOGI(TAG, "Card not selected, it has left the field");
         return;
     }
 
@@ -275,7 +278,7 @@ static void process_card(pn5180_proto_t *proto, pn5180_uid_t *uid)
 
     if (needs_reselect) {
         if (!proto->select_by_uid(proto, uid)) {
-            ESP_LOGE(TAG, "Failed to reselect card after type detection");
+            ESP_LOGI(TAG, "Card not selected after type detection, it has left the field");
             return;
         }
     }
@@ -288,7 +291,7 @@ static void process_card(pn5180_proto_t *proto, pn5180_uid_t *uid)
     pn5180_ndef_result_t          result = pn5180_ndef_read_card_auto(proto, uid, &msg);
 
     if (result != PN5180_NDEF_OK) {
-        ESP_LOGW(TAG, "No NDEF message read: %s", pn5180_ndef_result_to_string(result));
+        ESP_LOGI(TAG, "No NDEF message read: %s", pn5180_ndef_result_to_string(result));
         if (uid->subtype != PN5180_MIFARE_DESFIRE && uid->subtype != PN5180_MIFARE_UNKNOWN) {
             // The NDEF attempt may have left the card unselected.
             if (proto->halt != NULL) {

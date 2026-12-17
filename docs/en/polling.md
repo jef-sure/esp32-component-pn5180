@@ -154,7 +154,8 @@ it and restores the RF configuration and the field. `PN5180_POLL_PROTOCOL_ERROR`
 or that cards answered at once and one of them moved; the next poll tries again. This is no fault, and the driver does
 not log it as an error. `pn5180->iso14443_last_poll_failure` tells the cases apart:
 `PN5180_14443_POLL_FAIL_NO_ANSWER` for a card that fell silent, other values for a damaged answer (see
-[`pn5180_14443_poll_failure_t`](api.md#pn5180_14443_poll_failure_t)).
+[`pn5180_14443_poll_failure_t`](api.md#pn5180_14443_poll_failure_t)). A card that leaves between the poll and
+`select_by_uid()` is the same event: the select returns `false`, keeps the reason in the same field and logs no error.
 
 ## Targets with a random UID
 

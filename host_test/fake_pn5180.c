@@ -8,6 +8,7 @@
 #include <string.h>
 
 int host_log_error_count;
+int host_log_warning_count;
 
 static fake_card_fn s_card;
 static fake_auth_fn s_auth;
