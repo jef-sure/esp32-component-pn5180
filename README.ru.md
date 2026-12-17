@@ -31,7 +31,7 @@ free(cards);
 ## Быстрый старт
 
 ```sh
-idf.py add-dependency "jef-sure/pn5180^0.8.2"
+idf.py add-dependency "jef-sure/pn5180^0.8.4"
 ```
 
 Нужен ESP-IDF 5.0.4 или новее, включая 6.x. Подключите SCK, MOSI, MISO, NSS, BUSY и RST модуля к свободным GPIO,

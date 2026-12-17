@@ -31,7 +31,7 @@ free(cards);
 ## Quick start
 
 ```sh
-idf.py add-dependency "jef-sure/pn5180^0.8.2"
+idf.py add-dependency "jef-sure/pn5180^0.8.4"
 ```
 
 ESP-IDF 5.0.4 or later is required, 6.x included. Wire SCK, MOSI, MISO, NSS, BUSY and RST of the module to free GPIOs,

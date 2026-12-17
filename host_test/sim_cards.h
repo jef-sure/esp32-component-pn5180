@@ -43,6 +43,9 @@ typedef struct
     bool          ignores_hlta; /**< misbehaving card: goes back to IDLE instead of HALT */
     int           lost_hlta;    /**< the next N HLTA frames do not reach the card: it stays selected */
     int           damage_anticollision; /**< the next N anticollision answers arrive with a wrong BCC */
+    bool          leaves_after_atqa;    /**< the card answers REQA and leaves the field: nothing more comes back */
+    bool          reader_fails_after_atqa; /**< after the ATQA the PN5180 can no longer be driven (SPI failure) */
+    bool          gone;                 /**< left the field: answers nothing */
 
     /* Type 2 */
     uint8_t memory[1024];    /**< pages of 4 bytes */

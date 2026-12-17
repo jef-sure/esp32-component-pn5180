@@ -21,7 +21,8 @@ pn5180_proto_t    one RF protocol on that PN5180: ISO14443A or ISO15693
   later) and keeps two 512-byte DMA-capable buffers for the SPI transfers. It is a public struct because the driver is
   split across several source files; a program treats it as a handle. The fields a program reads are
   `iso14443_last_auth_status` (why a MIFARE Classic authentication failed, see
-  [ISO14443A cards](iso14443a.md#authentication)) and `firmware_version`; `timeout_ms` is described under
+  [ISO14443A cards](iso14443a.md#authentication)), `iso14443_last_poll_failure` (why the last ISO14443A poll could not
+  single out a card, see [Poll status](polling.md#poll-status)) and `firmware_version`; `timeout_ms` is described under
   [Timing](#timing).
 - **`pn5180_proto_t`** comes from `pn5180_14443_init()` or `pn5180_15693_init()`. Both can live on one PN5180 and are
   used one at a time: `setup_rf()` of one protocol loads its RF configuration and replaces the other's.

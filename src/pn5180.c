@@ -366,6 +366,7 @@ pn5180_t *pn5180_init(pn5180_spi_t *spi, gpio_num_t nss, gpio_num_t busy, gpio_n
     ret->rf_guard_time_us = 5100;
     // No MIFARE authentication was sent yet.
     ret->iso14443_last_auth_status = PN5180_MIFARE_AUTH_NONE;
+    ret->iso14443_last_poll_failure = PN5180_14443_POLL_FAIL_NONE;
     // Timer for sleeping between IRQ_STATUS polls with sub-tick precision. Without it the driver
     // still works, with tick-length sleeps.
     ret->poll_sem = xSemaphoreCreateBinary();

@@ -484,6 +484,9 @@ pn5180_rf_result_t sim_a_card(void *ctx, const uint8_t *tx, size_t tx_len, uint8
     (void)timeout_us;
     (void)rx_status;
 
+    if (card->gone) {
+        return card->reader_fails_after_atqa ? PN5180_RF_FATAL : PN5180_RF_TIMEOUT;
+    }
     if (tx_len == 1 && tx_last_bits == 7) { // REQA / WUPA
         if (tx[0] != 0x26 && tx[0] != 0x52) {
             return PN5180_RF_TIMEOUT;
@@ -502,6 +505,7 @@ pn5180_rf_result_t sim_a_card(void *ctx, const uint8_t *tx, size_t tx_len, uint8
         }
         card->state        = SIM_A_READY;
         card->cascade_done = 0;
+        card->gone         = card->leaves_after_atqa || card->reader_fails_after_atqa;
         return answer(rx, rx_size, rx_len, card->atqa, 2); // short frame in, ATQA without CRC
     }
 

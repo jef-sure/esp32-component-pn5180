@@ -408,7 +408,10 @@ static bool prepare_14443A_activation(pn5180_t *pn5180)
     return true;
 }
 
-static bool pn5180_14443_send_select(pn5180_t *pn5180, int cascade_level, uint8_t *level_data, uint8_t *sak)
+// SELECT of one cascade level. Returns PN5180_14443_POLL_FAIL_NONE when the card answered with its SAK.
+// A card leaving the field is an expected failure in a poll: only a PN5180 that cannot be driven is
+// logged as an error, the callers decide about the rest.
+static pn5180_14443_poll_failure_t pn5180_14443_send_select(pn5180_t *pn5180, int cascade_level, uint8_t *level_data, uint8_t *sak)
 {
     pn5180_enable_crc(pn5180);
     uint8_t cmd_buf[7];
@@ -421,19 +424,23 @@ static bool pn5180_14443_send_select(pn5180_t *pn5180, int cascade_level, uint8_
     pn5180_rf_result_t result = pn5180_rf_transceive(pn5180, cmd_buf, 7, 0, sak, 1, &rx_len, PN5180_TIMEOUT_14443A_ACTIVATION_US, NULL);
     if (result != PN5180_RF_OK) {
         pn5180_disable_crc(pn5180);
-        if (result == PN5180_RF_TIMEOUT) {
-            ESP_LOGE(TAG, "Timeout waiting for Select response at level %d", cascade_level);
-        } else {
-            ESP_LOGE(TAG, "Select failed at level %d (result=%d, possibly CRC mismatch)", cascade_level, (int)result);
+        if (result == PN5180_RF_FATAL) {
+            ESP_LOGE(TAG, "Failed to send Select at level %d", cascade_level);
+            return PN5180_14443_POLL_FAIL_TRANSPORT;
         }
-        return false;
+        if (result == PN5180_RF_TIMEOUT) {
+            PN5180_LOGD(TAG, "Timeout waiting for Select response at level %d", cascade_level);
+            return PN5180_14443_POLL_FAIL_NO_ANSWER;
+        }
+        PN5180_LOGD(TAG, "Select failed at level %d (result=%d, possibly CRC mismatch)", cascade_level, (int)result);
+        return PN5180_14443_POLL_FAIL_BAD_ANSWER;
     }
     if (rx_len != 1) {
-        ESP_LOGE(TAG, "SAK frame error: expected 1 byte, got %u", (unsigned)rx_len);
+        PN5180_LOGD(TAG, "SAK frame error: expected 1 byte, got %u", (unsigned)rx_len);
         pn5180_disable_crc(pn5180);
-        return false;
+        return PN5180_14443_POLL_FAIL_BAD_ANSWER;
     }
-    return true;
+    return PN5180_14443_POLL_FAIL_NONE;
 }
 
 // Configure RX bit alignment for anticollision split-byte reception.
@@ -469,7 +476,8 @@ static void pn5180_merge_rx_uid(uint8_t *uid_cl, uint8_t known_bytes, uint8_t kn
 // ISO 14443-3A anticollision for a single cascade level.
 // Iteratively narrows the UID by setting RXALIGN, sending partial prefixes,
 // merging received continuation bytes, and resolving collisions bit-by-bit.
-static bool pn5180_14443_anticollision_level(pn5180_t *pn5180, uint8_t cascade_level, uint8_t temp_uid[5], uint8_t *uid_len)
+// Returns PN5180_14443_POLL_FAIL_NONE with the UID part in temp_uid, otherwise why it failed.
+static pn5180_14443_poll_failure_t pn5180_14443_anticollision_level(pn5180_t *pn5180, uint8_t cascade_level, uint8_t temp_uid[5], uint8_t *uid_len)
 {
     uint8_t sel             = 0x93 + (2 * (cascade_level - 1));
     uint8_t uid_cl[5]       = {0}; // 4 UID bytes + BCC for this cascade level
@@ -509,15 +517,15 @@ static bool pn5180_14443_anticollision_level(pn5180_t *pn5180, uint8_t cascade_l
 
         if (result == PN5180_RF_FATAL) {
             ESP_LOGE(TAG, "Failed to send anticollision at level %" PRIu8, cascade_level);
-            return false;
+            return PN5180_14443_POLL_FAIL_TRANSPORT;
         }
         if (result == PN5180_RF_TIMEOUT) {
-            ESP_LOGE(TAG, "Timeout in anticollision at level %" PRIu8, cascade_level);
-            return false;
+            PN5180_LOGD(TAG, "Timeout in anticollision at level %" PRIu8, cascade_level);
+            return PN5180_14443_POLL_FAIL_NO_ANSWER;
         }
         if (result == PN5180_RF_OVERFLOW) {
-            ESP_LOGE(TAG, "Invalid response length at level %" PRIu8, cascade_level);
-            return false;
+            PN5180_LOGD(TAG, "Invalid response length at level %" PRIu8, cascade_level);
+            return PN5180_14443_POLL_FAIL_BAD_ANSWER;
         }
         uint16_t rx_bytes = (uint16_t)rx_count;
         bool     has_coll = (result == PN5180_RF_COLLISION);
@@ -560,15 +568,15 @@ static bool pn5180_14443_anticollision_level(pn5180_t *pn5180, uint8_t cascade_l
 
         // --- Error without collision flag ---
         if (result == PN5180_RF_RX_ERROR && rx_bytes == 0) {
-            ESP_LOGE(TAG, "General error during anticollision at level %" PRIu8, cascade_level);
-            return false;
+            PN5180_LOGD(TAG, "General error during anticollision at level %" PRIu8, cascade_level);
+            return PN5180_14443_POLL_FAIL_BAD_ANSWER;
         }
 
         // --- Success path (no collision) ---
         // A parity error still delivers data here; the BCC check below decides whether it is usable.
         if (rx_bytes == 0 || rx_bytes > 5) {
-            ESP_LOGE(TAG, "Invalid response length %" PRIu16 " at level %" PRIu8, rx_bytes, cascade_level);
-            return false;
+            PN5180_LOGD(TAG, "Invalid response length %" PRIu16 " at level %" PRIu8, rx_bytes, cascade_level);
+            return PN5180_14443_POLL_FAIL_BAD_ANSWER;
         }
 
         uint8_t rx_buf[5] = {0};
@@ -579,27 +587,28 @@ static bool pn5180_14443_anticollision_level(pn5180_t *pn5180, uint8_t cascade_l
 
         // We need 5 bytes total (4 UID + BCC)
         if (known_bytes + rx_bytes < 5) {
-            ESP_LOGE(TAG, "Incomplete UID at level %" PRIu8 ": got %" PRIu16 " bytes at offset %" PRIu8, cascade_level, rx_bytes, known_bytes);
-            return false;
+            PN5180_LOGD(TAG, "Incomplete UID at level %" PRIu8 ": got %" PRIu16 " bytes at offset %" PRIu8, cascade_level, rx_bytes, known_bytes);
+            return PN5180_14443_POLL_FAIL_INCOMPLETE_UID;
         }
 
         // BCC check
         uint8_t bcc = uid_cl[0] ^ uid_cl[1] ^ uid_cl[2] ^ uid_cl[3];
         if (bcc != uid_cl[4]) {
-            ESP_LOGE(TAG, "BCC check failed at level %" PRIu8 " (computed 0x%02X, got 0x%02X)", cascade_level, bcc, uid_cl[4]);
-            return false;
+            PN5180_LOGD(TAG, "BCC check failed at level %" PRIu8 " (computed 0x%02X, got 0x%02X)", cascade_level, bcc, uid_cl[4]);
+            return PN5180_14443_POLL_FAIL_BAD_BCC;
         }
 
         *uid_len = 4;
         memcpy(temp_uid, uid_cl, 5);
-        return true;
+        return PN5180_14443_POLL_FAIL_NONE;
     }
 
-    ESP_LOGE(TAG, "Anticollision failed at level %" PRIu8 " after %" PRIu8 " collisions", cascade_level, collision_count);
-    return false;
+    PN5180_LOGD(TAG, "Anticollision failed at level %" PRIu8 " after %" PRIu8 " collisions", cascade_level, collision_count);
+    return PN5180_14443_POLL_FAIL_COLLISIONS;
 }
 
-static bool pn5180_14443_resolve_full_uid_cascade(pn5180_t *pn5180, uint8_t *full_uid, int8_t *full_uid_len, uint8_t *sak)
+// Returns PN5180_14443_POLL_FAIL_NONE with the whole UID, otherwise why the card could not be singled out.
+static pn5180_14443_poll_failure_t pn5180_14443_resolve_full_uid_cascade(pn5180_t *pn5180, uint8_t *full_uid, int8_t *full_uid_len, uint8_t *sak)
 {
     uint8_t cascade_level = 1;
     *full_uid_len         = 0;
@@ -607,20 +616,22 @@ static bool pn5180_14443_resolve_full_uid_cascade(pn5180_t *pn5180, uint8_t *ful
     while (cascade_level <= 3) {
         uint8_t level_data[5]; // UID + BCC
         uint8_t len;
-        if (!pn5180_14443_anticollision_level(pn5180, cascade_level, level_data, &len)) {
+        pn5180_14443_poll_failure_t failure = pn5180_14443_anticollision_level(pn5180, cascade_level, level_data, &len);
+        if (failure != PN5180_14443_POLL_FAIL_NONE) {
             PN5180_LOGD(TAG, "Anticollision failed at level %" PRIu8, cascade_level);
-            return false;
+            return failure;
         }
-        if (!pn5180_14443_send_select(pn5180, cascade_level, level_data, sak)) {
-            ESP_LOGE(TAG, "Select command failed at level %" PRIu8, cascade_level);
-            return false;
+        failure = pn5180_14443_send_select(pn5180, cascade_level, level_data, sak);
+        if (failure != PN5180_14443_POLL_FAIL_NONE) {
+            PN5180_LOGD(TAG, "Select command failed at level %" PRIu8, cascade_level);
+            return failure;
         }
         // SAK Bit 3 (0x04) indicates if another cascade level follows
         if (*sak & 0x04) {
             // It's a 7 or 10 byte UID. Skip CT (0x88) and take 3 bytes.
             if (level_data[0] != 0x88) {
-                ESP_LOGE(TAG, "Protocol Error: Expected Cascade Tag 0x88, got 0x%02X", level_data[0]);
-                return false;
+                PN5180_LOGD(TAG, "Protocol Error: Expected Cascade Tag 0x88, got 0x%02X", level_data[0]);
+                return PN5180_14443_POLL_FAIL_BAD_ANSWER;
             }
             memcpy(&full_uid[*full_uid_len], &level_data[1], 3);
             *full_uid_len += 3;
@@ -631,10 +642,11 @@ static bool pn5180_14443_resolve_full_uid_cascade(pn5180_t *pn5180, uint8_t *ful
             // Final level. Take all 4 bytes.
             memcpy(&full_uid[*full_uid_len], level_data, 4);
             *full_uid_len += 4;
-            return true;
+            return PN5180_14443_POLL_FAIL_NONE;
         }
     }
-    return false;
+    // A SAK that announces a fourth cascade level.
+    return PN5180_14443_POLL_FAIL_BAD_ANSWER;
 }
 
 static pn5180_uids_array_t *pn5180_14443_poll(pn5180_t *pn5180, int max_cards, pn5180_poll_status_t *status)
@@ -642,7 +654,8 @@ static pn5180_uids_array_t *pn5180_14443_poll(pn5180_t *pn5180, int max_cards, p
     pn5180_uids_array_t *uids       = NULL;
     int                  card_count = 0;
 
-    *status = PN5180_POLL_NO_TARGET;
+    *status                            = PN5180_POLL_NO_TARGET;
+    pn5180->iso14443_last_poll_failure = PN5180_14443_POLL_FAIL_NONE;
     if (!prepare_14443A_activation(pn5180)) {
         *status = PN5180_POLL_TRANSPORT_ERROR;
         return NULL;
@@ -671,10 +684,13 @@ static pn5180_uids_array_t *pn5180_14443_poll(pn5180_t *pn5180, int max_cards, p
         uint8_t full_uid[12];
         int8_t  full_uid_len = 0;
         uint8_t sak;
-        if (!pn5180_14443_resolve_full_uid_cascade(pn5180, full_uid, &full_uid_len, &sak)) {
-            // A card answered REQA but could not be singled out.
+        pn5180_14443_poll_failure_t failure = pn5180_14443_resolve_full_uid_cascade(pn5180, full_uid, &full_uid_len, &sak);
+        if (failure != PN5180_14443_POLL_FAIL_NONE) {
+            // A card answered REQA but could not be singled out. As a rule it left the field, which
+            // is no fault: the reason is kept for the caller instead of being logged as an error.
+            pn5180->iso14443_last_poll_failure = (uint8_t)failure;
             if (uids == NULL) {
-                *status = PN5180_POLL_PROTOCOL_ERROR;
+                *status = failure == PN5180_14443_POLL_FAIL_TRANSPORT ? PN5180_POLL_TRANSPORT_ERROR : PN5180_POLL_PROTOCOL_ERROR;
             }
             // Back to IDLE: cards left in the middle of the anticollision would not answer the
             // REQA of the next poll.
@@ -1421,8 +1437,10 @@ static bool pn5180_14443_select_by_uid( //
         level_data[4] = level_data[0] ^ level_data[1] ^ level_data[2] ^ level_data[3];
 
         // 2. Perform Selection (NVB = 0x70)
-        if (!pn5180_14443_send_select(pn5180, current_level, level_data, &sak)) {
-            ESP_LOGE(TAG, "Direct Select failed at Level %d", current_level);
+        pn5180_14443_poll_failure_t failure = pn5180_14443_send_select(pn5180, current_level, level_data, &sak);
+        if (failure != PN5180_14443_POLL_FAIL_NONE) {
+            ESP_LOGE(TAG, "Direct Select failed at Level %d (%s)", current_level,
+                     failure == PN5180_14443_POLL_FAIL_NO_ANSWER ? "no answer" : failure == PN5180_14443_POLL_FAIL_TRANSPORT ? "PN5180 not driven" : "damaged answer");
             pn5180_clear_all_irqs(pn5180);
             return false;
         }

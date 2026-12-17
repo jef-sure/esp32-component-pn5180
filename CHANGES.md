@@ -1,5 +1,29 @@
 # Changelog
 
+## v 0.8.4 - 2026-12-17
+
+A card that leaves the field during an ISO14443A poll is no longer logged as an error, and the poll tells why it could
+not single out a card ([issue 2](https://github.com/jef-sure/esp32-component-pn5180/issues/2)).
+
+Changes:
+
+- **ISO14443A poll: a card leaving the field is no error in the log.** A card that answered REQA and then fell silent
+  or sent a damaged answer in the anticollision or SELECT gave several `ESP_LOGE` lines ("Incomplete UID", "Timeout in
+  anticollision", "Select failed", "Select command failed", "BCC check failed" and others), although in a polling loop
+  this is a normal event that `PN5180_POLL_PROTOCOL_ERROR` already reports. These lines are debug lines now. A PN5180
+  that cannot be driven in the middle of the anticollision or SELECT is still logged as an error. `select_by_uid()`
+  keeps its error line "Direct Select failed" and names the cause in it.
+- **New field `pn5180_t.iso14443_last_poll_failure`**, a `pn5180_14443_poll_failure_t`: why the last ISO14443A poll
+  could not single out a card. `PN5180_14443_POLL_FAIL_NO_ANSWER` for a card that fell silent, as one that left the
+  field does; `INCOMPLETE_UID`, `BAD_BCC`, `BAD_ANSWER`, `COLLISIONS` for damaged answers; `TRANSPORT` for a PN5180
+  that could not be driven; `NONE` when there was no such failure. It is kept in the device, as
+  `iso14443_last_auth_status` is.
+
+Fixes:
+
+- **ISO14443A poll: a PN5180 that cannot be driven in the middle of the anticollision is `PN5180_POLL_TRANSPORT_ERROR`.**
+  The poll returned `PN5180_POLL_PROTOCOL_ERROR` for it, and the program did not know to call `pn5180_recover()`.
+
 ## v 0.8.3 - 2026-11-14
 
 The documentation moves into `docs/`, in English and Russian. No code changes.

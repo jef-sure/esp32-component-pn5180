@@ -45,6 +45,7 @@ modify its fields. Fields a program may read:
 | ----- | ------- |
 | `firmware_version` | read from the EEPROM at init, major version in the high byte (`0x0304` is 3.4) |
 | `iso14443_last_auth_status` | the result of the last MIFARE Classic authentication, see [`pn5180_mifare_authenticate()`](#pn5180_mifare_authenticate) |
+| `iso14443_last_poll_failure` | why the last ISO14443A poll could not single out a card, a [`pn5180_14443_poll_failure_t`](#pn5180_14443_poll_failure_t) |
 | `timeout_ms` | the bound of the waits for the PN5180 itself (BUSY, transceiver state, field, IRQ), 500 ms; not a card timeout |
 | `is_rf_on` | the driver's idea of the field: on or off |
 | `irq` | the IRQ pin, `GPIO_NUM_NC` without `pn5180_irq_attach()` |
@@ -208,6 +209,24 @@ A packed enum: one byte.
 | `PN5180_POLL_PROTOCOL_ERROR` | ISO14443A only: a card answered but the anticollision or selection failed |
 | `PN5180_POLL_NO_MEMORY` | the array could not be allocated |
 | `PN5180_POLL_INVALID_ARGUMENT` | `NULL` protocol object or device |
+
+### pn5180_14443_poll_failure_t
+
+Why an ISO14443A poll could not single out a card that had answered REQA; the poll keeps it in
+`pn5180->iso14443_last_poll_failure`. The poll halts the cards and stops there. With no card found before, it returns
+`PN5180_POLL_PROTOCOL_ERROR`, or `PN5180_POLL_TRANSPORT_ERROR` for `PN5180_14443_POLL_FAIL_TRANSPORT`. After
+`PN5180_POLL_FOUND` the field can be set too: a card after the ones found could not be singled out. Only
+`PN5180_14443_POLL_FAIL_TRANSPORT` is logged as an error; the others are debug lines.
+
+| Value | Meaning |
+| ----- | ------- |
+| `PN5180_14443_POLL_FAIL_NONE` | no failure: every card that answered was singled out |
+| `PN5180_14443_POLL_FAIL_NO_ANSWER` | the card fell silent in the anticollision or SELECT; as a rule it left the field |
+| `PN5180_14443_POLL_FAIL_INCOMPLETE_UID` | an anticollision answer ended before the UID part and its check byte |
+| `PN5180_14443_POLL_FAIL_BAD_BCC` | the check byte (BCC) of a UID part does not match it |
+| `PN5180_14443_POLL_FAIL_BAD_ANSWER` | another damaged answer: an error without data, a wrong length, a SAK with a CRC error, no cascade tag |
+| `PN5180_14443_POLL_FAIL_COLLISIONS` | 32 collisions in one cascade level without a complete UID part |
+| `PN5180_14443_POLL_FAIL_TRANSPORT` | the PN5180 could not be driven during the anticollision or SELECT |
 
 ### pn5180_rf_result_t
 

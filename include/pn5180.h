@@ -169,6 +169,15 @@ typedef struct _pn5180_t
      * after the authenticate callback of the ISO14443A protocol returned false.
      */
     int16_t iso14443_last_auth_status;
+    /**
+     * Why the last ISO14443A poll (pn5180_14443_get_all_uids_ex() or the get_all_uids callback)
+     * could not single out a card that had answered REQA: a pn5180_14443_poll_failure_t, declared
+     * below. PN5180_14443_POLL_FAIL_NONE when the poll ended without such a failure. It tells a
+     * card that left the field (PN5180_14443_POLL_FAIL_NO_ANSWER) from a damaged answer after a
+     * poll that returned PN5180_POLL_PROTOCOL_ERROR. After PN5180_POLL_FOUND it can be set too:
+     * a card after the ones found could not be singled out.
+     */
+    uint8_t iso14443_last_poll_failure;
 } pn5180_t;
 
 /**
@@ -207,6 +216,24 @@ typedef enum
     PN5180_POLL_NO_MEMORY,        /**< Memory allocation for the UID array failed */
     PN5180_POLL_INVALID_ARGUMENT  /**< NULL protocol or device pointer */
 } pn5180_poll_status_t;
+
+/**
+ * @brief Why an ISO14443A poll could not single out a card, see pn5180_t.iso14443_last_poll_failure
+ *
+ * A card that answered REQA and then failed the anticollision or SELECT. The poll halts the cards
+ * and stops there; with no card found before, it returns PN5180_POLL_PROTOCOL_ERROR
+ * (PN5180_POLL_TRANSPORT_ERROR for PN5180_14443_POLL_FAIL_TRANSPORT).
+ */
+typedef enum
+{
+    PN5180_14443_POLL_FAIL_NONE = 0,       /**< No failure: every card that answered was singled out */
+    PN5180_14443_POLL_FAIL_NO_ANSWER,      /**< The card fell silent in the anticollision or SELECT: as a rule it left the field */
+    PN5180_14443_POLL_FAIL_INCOMPLETE_UID, /**< An anticollision answer ended before the UID part and its check byte */
+    PN5180_14443_POLL_FAIL_BAD_BCC,        /**< The check byte (BCC) of a UID part does not match it */
+    PN5180_14443_POLL_FAIL_BAD_ANSWER,     /**< Another damaged answer: an error without data, a wrong length, a SAK with a CRC error, no cascade tag */
+    PN5180_14443_POLL_FAIL_COLLISIONS,     /**< 32 collisions in one cascade level without a complete UID part */
+    PN5180_14443_POLL_FAIL_TRANSPORT       /**< The PN5180 could not be driven during the anticollision or SELECT */
+} pn5180_14443_poll_failure_t;
 
 /**
  * @brief UID metadata and block geometry for a detected card

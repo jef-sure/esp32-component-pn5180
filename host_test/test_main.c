@@ -6,6 +6,7 @@
  * (fake_pn5180.c) and simulated cards (sim_cards.c). The tests drive the public protocol API the
  * way an application does: poll, select, detect, read and write.
  */
+#include "esp_log.h"
 #include "pn5180-14443.h"
 #include "pn5180-15693.h"
 #include "pn5180-mifare.h"
@@ -2327,12 +2328,48 @@ static void test_failed_anticollision_leaves_the_card_ready_for_the_next_poll(vo
     pn5180_poll_status_t status = PN5180_POLL_FOUND;
     TEST_ASSERT_NULL(pn5180_14443_get_all_uids_ex(s_proto_a, &status));
     TEST_ASSERT_EQUAL(PN5180_POLL_PROTOCOL_ERROR, status);
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_BAD_BCC, s_pn5180->iso14443_last_poll_failure);
 
     pn5180_uids_array_t *uids = pn5180_14443_get_all_uids_ex(s_proto_a, &status);
     TEST_ASSERT_EQUAL(PN5180_POLL_FOUND, status);
     TEST_ASSERT_NOT_NULL(uids);
     TEST_ASSERT_EQUAL(1, uids->uids_count);
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NONE, s_pn5180->iso14443_last_poll_failure);
     free(uids);
+}
+
+// A card that answers REQA and leaves the field is a normal event of a polling loop: the poll
+// reports it by its status and the reason, without an error in the log.
+static void test_card_leaving_during_the_poll_is_no_logged_error(void)
+{
+    sim_a_init_ntag213(&s_card_a);
+    s_card_a.leaves_after_atqa = true;
+    fake_set_card(sim_a_card, sim_a_auth, &s_card_a);
+    TEST_ASSERT_TRUE(s_proto_a->setup_rf(s_proto_a));
+
+    int                  errors = host_log_error_count;
+    pn5180_poll_status_t status = PN5180_POLL_FOUND;
+    TEST_ASSERT_NULL(pn5180_14443_get_all_uids_ex(s_proto_a, &status));
+    TEST_ASSERT_EQUAL(PN5180_POLL_PROTOCOL_ERROR, status);
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_NO_ANSWER, s_pn5180->iso14443_last_poll_failure);
+    TEST_ASSERT_EQUAL(errors, host_log_error_count);
+}
+
+// A PN5180 that cannot be driven in the middle of the anticollision is a transport error, and it is
+// logged.
+static void test_reader_failing_during_the_anticollision_is_a_transport_error(void)
+{
+    sim_a_init_ntag213(&s_card_a);
+    s_card_a.reader_fails_after_atqa = true;
+    fake_set_card(sim_a_card, sim_a_auth, &s_card_a);
+    TEST_ASSERT_TRUE(s_proto_a->setup_rf(s_proto_a));
+
+    int                  errors = host_log_error_count;
+    pn5180_poll_status_t status = PN5180_POLL_FOUND;
+    TEST_ASSERT_NULL(pn5180_14443_get_all_uids_ex(s_proto_a, &status));
+    TEST_ASSERT_EQUAL(PN5180_POLL_TRANSPORT_ERROR, status);
+    TEST_ASSERT_EQUAL(PN5180_14443_POLL_FAIL_TRANSPORT, s_pn5180->iso14443_last_poll_failure);
+    TEST_ASSERT_TRUE(host_log_error_count > errors);
 }
 
 // SAK 0x28 with the ISO14443-4 side chosen: type detection after the select keeps that choice, so
@@ -2584,6 +2621,8 @@ int main(void)
     RUN_TEST(test_poll_closes_the_iso_dep_session_left_open);
     RUN_TEST(test_poll_halts_a_card_again_after_a_lost_hlta);
     RUN_TEST(test_failed_anticollision_leaves_the_card_ready_for_the_next_poll);
+    RUN_TEST(test_card_leaving_during_the_poll_is_no_logged_error);
+    RUN_TEST(test_reader_failing_during_the_anticollision_is_a_transport_error);
     RUN_TEST(test_detection_keeps_the_iso_dep_side_of_a_classic_emulation_card);
     RUN_TEST(test_reserved_fwi_is_read_as_the_default);
     RUN_TEST(test_type2_without_get_version_takes_its_size_from_the_capability_container);

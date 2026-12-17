@@ -19,7 +19,7 @@
 Из ESP Component Registry, в каталоге проекта:
 
 ```sh
-idf.py add-dependency "jef-sure/pn5180^0.8.2"
+idf.py add-dependency "jef-sure/pn5180^0.8.4"
 ```
 
 Команда записывает зависимость в `main/idf_component.yml`; менеджер компонентов скачает компонент при следующей

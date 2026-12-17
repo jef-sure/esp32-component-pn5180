@@ -150,8 +150,11 @@ during a long pause saves power and leaves other readers nearby alone; the
 near.
 
 **Errors.** `PN5180_POLL_TRANSPORT_ERROR` means that the PN5180 did not respond: call `pn5180_recover()`, which resets
-it and restores the RF configuration and the field. `PN5180_POLL_PROTOCOL_ERROR` usually means that cards answered at
-once and one of them moved; the next poll tries again.
+it and restores the RF configuration and the field. `PN5180_POLL_PROTOCOL_ERROR` usually means that a card left the field,
+or that cards answered at once and one of them moved; the next poll tries again. This is no fault, and the driver does
+not log it as an error. `pn5180->iso14443_last_poll_failure` tells the cases apart:
+`PN5180_14443_POLL_FAIL_NO_ANSWER` for a card that fell silent, other values for a damaged answer (see
+[`pn5180_14443_poll_failure_t`](api.md#pn5180_14443_poll_failure_t)).
 
 ## Targets with a random UID
 

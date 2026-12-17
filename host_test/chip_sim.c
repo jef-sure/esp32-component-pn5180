@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 
+int host_log_error_count;
+
 chip_sim_t chip;
 
 /* Opcodes of the host interface (datasheet table 7) */
